@@ -68,8 +68,8 @@ public final class DukaNodePlugin {
             }
             result.success(new java.util.HashMap<String, Object>() {{ put("port", port); put("token", token); }});
         } catch (Exception | LinkageError error) {
-            Log.e("DukaNodePlugin", "Embedded Dukascopy Node startup failed", error);
-            result.error("node_start", "Embedded Dukascopy Node failed: " + error.getMessage(), null);
+            Log.e("DukaNodePlugin", "Embedded TVX runtime startup failed", error);
+            result.error("node_start", "Embedded TVX runtime failed to start", null);
         }
     }
 

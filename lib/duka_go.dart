@@ -25,7 +25,7 @@ List<DukaTick> decodeDukaTicks(String raw) {
       ticks.add(DukaTick(ms, bid.toDouble(), volume.toDouble()));
       last = ms;
     } else {
-      throw const FormatException('Invalid Dukascopy tick');
+      throw const FormatException('Invalid TVX tick');
     }
   }
   return ticks;
@@ -35,7 +35,7 @@ typedef DukaSource = Future<List<DukaTick>> Function(Instrument, int);
 Future<List<DukaTick>> fetchDukaTicks(Instrument market, int since) async {
   final code = market.code;
   if (market.provider != 'Dukascopy' || code == null || code.isEmpty) {
-    throw ArgumentError('Missing Dukascopy code');
+    throw ArgumentError('Missing TVX instrument code');
   }
   return decodeDukaTicks(await DukaNode.ticks(code, since));
 }
@@ -71,17 +71,29 @@ List<Candle> dukaUpdates(
 // A delayed archive must not move a newer live candle backwards. Completed
 // historical intervals remain authoritative; preserve only intervals touched
 // by ticks since the previous snapshot.
-List<Candle> mergeDukaSnapshot(List<Candle> current, List<Candle> history, {int? liveSince}) {
+List<Candle> mergeDukaSnapshot(
+  List<Candle> current,
+  List<Candle> history, {
+  int? liveSince,
+}) {
   final combined = {for (final b in current) b.time: b};
   for (final b in history) {
     final live = combined[b.time];
-    if (live != null && liveSince != null && b.time * 1000 <= liveSince &&
+    if (live != null &&
+        liveSince != null &&
+        b.time * 1000 <= liveSince &&
         b.time == current.last.time) {
-      combined[b.time] = Candle(b.time, b.open, max(b.high, live.high),
-        min(b.low, live.low), live.close, max(b.volume, live.volume));
+      combined[b.time] = Candle(
+        b.time,
+        b.open,
+        max(b.high, live.high),
+        min(b.low, live.low),
+        live.close,
+        max(b.volume, live.volume),
+      );
     } else {
       combined[b.time] = b;
     }
   }
-  return combined.values.toList()..sort((a,b) => a.time.compareTo(b.time));
+  return combined.values.toList()..sort((a, b) => a.time.compareTo(b.time));
 }

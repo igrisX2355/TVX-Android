@@ -18,7 +18,7 @@ class DukaNode {
         if (value == null ||
             value['port'] is! int ||
             value['token'] is! String) {
-          throw StateError('Embedded Dukascopy runtime did not start');
+          throw StateError('Embedded TVX runtime did not start');
         }
         return (port: value['port']! as int, token: value['token']! as String);
       })
@@ -42,9 +42,8 @@ class DukaNode {
     final text = await response.transform(utf8.decoder).join();
     final decoded = jsonDecode(text);
     if (response.statusCode != HttpStatus.ok) {
-      final message = decoded is Map ? decoded['error'] : null;
       throw HttpException(
-        'Dukascopy ${response.statusCode}: ${message ?? text}',
+        'TVX data service request failed (HTTP ${response.statusCode})',
         uri: Uri(path: path),
       );
     }
@@ -64,7 +63,7 @@ class DukaNode {
       'to': end == 0 ? DateTime.now().millisecondsSinceEpoch + 1 : end,
     });
     if (value is! Map<String, dynamic> || value['rows'] is! List) {
-      throw const FormatException('Invalid embedded Dukascopy archive');
+      throw const FormatException('Invalid embedded TVX history archive');
     }
     return utf8.encode(jsonEncode(value));
   }
@@ -77,7 +76,7 @@ class DukaNode {
       'to': now + 1,
     });
     if (value is! List)
-      throw const FormatException('Invalid embedded Dukascopy ticks');
+      throw const FormatException('Invalid embedded TVX ticks');
     return jsonEncode(value);
   }
 }

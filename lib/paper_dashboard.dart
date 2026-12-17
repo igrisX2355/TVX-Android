@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'markets.dart';
 import 'storage.dart';
 import 'trading.dart';
 
@@ -59,7 +60,9 @@ String _time(num seconds) => DateTime.fromMillisecondsSinceEpoch(
 String _accountLabel(RowData row) {
   final source = row['marketSource'];
   final pair = source?['pair'];
-  return '${source?['label'] ?? row['dataProvider']} / ${row['timeframe']}'
+  final sourceLabel = source?['label'];
+  final provider = providerLabel('${row['dataProvider'] ?? ''}');
+  return '${sourceLabel ?? provider} / ${row['timeframe']}'
       '${pair != null && pair != row['symbol'] ? ' / $pair' : ''}';
 }
 

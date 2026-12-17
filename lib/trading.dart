@@ -1574,7 +1574,7 @@ class TradingBook extends ChangeNotifier {
               ],
             ),
             Text(
-              '${s['symbol']}   /   ${s['dataProvider'] ?? ''}${csv || legacyCsv ? ' CSV' : ''}   /   ${s['timeframe']}   /   ${!manual
+              '${s['symbol']}   /   ${providerLabel('${s['dataProvider'] ?? ''}')}${csv || legacyCsv ? ' CSV' : ''}   /   ${s['timeframe']}   /   ${!manual
                   ? 'Paper'
                   : session['completed'] == true
                   ? 'Completed'

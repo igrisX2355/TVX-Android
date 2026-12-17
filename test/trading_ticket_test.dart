@@ -88,7 +88,7 @@ void main() {
   ) async {
     await open(t);
     expect(find.text('XAUUSD'), findsOneWidget);
-    expect(find.textContaining('Dukascopy'), findsOneWidget);
+    expect(find.textContaining('TVX'), findsOneWidget);
     expect(find.textContaining('1m'), findsOneWidget);
     await t.enterText(field('Quantity'), '3.5');
     await t.enterText(field('Note'), 'breakout');
