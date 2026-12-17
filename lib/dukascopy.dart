@@ -25,7 +25,7 @@ List<Candle> readDukaCsv(String csv, String frame) {
       header != 'gmt time,open,high,low,close,volume' &&
       header != 'utc time,open,high,low,close,volume') {
     throw const FormatException(
-      'Expected a Dukascopy UTC OHLCV or bid/ask tick export with volumes.',
+      'Expected a TVX UTC OHLCV or bid/ask tick export with volumes.',
     );
   }
   // Dukascopy's daily BI5 export examples write UTC without a zone suffix.
@@ -44,7 +44,7 @@ List<Candle> readDukaCsv(String csv, String frame) {
     if (fields.length != (ticks ? 5 : 6) ||
         match == null ||
         iso && !dailyTicks && match[8] == null) {
-      throw FormatException('Invalid Dukascopy CSV row at line ${i + 2}');
+      throw FormatException('Invalid TVX CSV row at line ${i + 2}');
     }
     int n(int k) => int.parse(match[k]!);
     final year = n(iso ? 1 : 3), day = n(iso ? 3 : 1);
@@ -117,7 +117,7 @@ void _appendBar(
     l = min(a.low, l);
     v += a.volume;
   }
-  if (!v.isFinite) throw const FormatException('Invalid Dukascopy volume');
+  if (!v.isFinite) throw const FormatException('Invalid TVX volume');
   out.add(Candle(t, o, h, l, c, v));
 }
 
@@ -185,7 +185,7 @@ List<Candle> decodeDuka(
           v.toDouble(),
         );
       } else {
-        throw const FormatException('Invalid Dukascopy archive row');
+        throw const FormatException('Invalid TVX history row');
       }
     }
     return bars;
@@ -196,7 +196,7 @@ List<Candle> decodeDuka(
   final fields = tick ? ['bid'] : ['open', 'high', 'low', 'close'];
   num number(dynamic value) {
     if (value is! num || !value.isFinite) {
-      throw const FormatException('Invalid Dukascopy number');
+      throw const FormatException('Invalid TVX number');
     }
     return value;
   }
@@ -235,7 +235,7 @@ List<Candle> decodeDuka(
   void add(num timestamp, double o, double h, double l, double c, double v) {
     final t = dukaBucket(timestamp ~/ 1000, frame);
     if (l <= 0 || l > min(o, c) || h < max(o, c) || v < 0) {
-      throw const FormatException('Invalid Dukascopy bar');
+      throw const FormatException('Invalid TVX bar');
     }
     _appendBar(out, t, o, h, l, c, v);
   }
@@ -290,7 +290,7 @@ Future<List<int>> _download(HttpClient client, Uri url) async {
     final retryAt = _retryAt;
     if (retryAt != null && retryAt.isAfter(DateTime.now())) {
       throw HttpException(
-        'Dukascopy downloads paused until ${retryAt.toIso8601String()}.',
+        'TVX downloads paused until ${retryAt.toIso8601String()}.',
       );
     }
     final req = await client.getUrl(url);
@@ -300,7 +300,7 @@ Future<List<int>> _download(HttpClient client, Uri url) async {
     if (action == 'challenge' || action == 'captcha') {
       final reason = action == 'challenge' ? 'browser verification' : 'CAPTCHA';
       throw HttpException(
-        'Dukascopy requires $reason (HTTP ${res.statusCode}). Use CSV replay.',
+        'TVX data requires $reason (HTTP ${res.statusCode}). Use CSV replay.',
       );
     }
     if (res.statusCode != 200) {
@@ -321,7 +321,7 @@ Future<List<int>> _download(HttpClient client, Uri url) async {
         }
         if (_retryAt == null || until.isAfter(_retryAt!)) _retryAt = until;
         throw HttpException(
-          'Dukascopy unavailable (HTTP ${res.statusCode}). Retry after ${_retryAt!.toIso8601String()}.',
+          'TVX data unavailable (HTTP ${res.statusCode}). Retry after ${_retryAt!.toIso8601String()}.',
         );
       }
       if (attempt < 2 &&
@@ -331,7 +331,7 @@ Future<List<int>> _download(HttpClient client, Uri url) async {
         await Future<void>.delayed(Duration(milliseconds: 250 << attempt));
         continue;
       }
-      throw HttpException('Dukascopy unavailable (HTTP ${res.statusCode})');
+      throw HttpException('TVX data unavailable (HTTP ${res.statusCode})');
     }
     final type = res.headers
         .value(HttpHeaders.contentTypeHeader)
@@ -340,7 +340,7 @@ Future<List<int>> _download(HttpClient client, Uri url) async {
         .trim()
         .toLowerCase();
     if (type != null && type != 'application/json') {
-      throw const FormatException('Expected a Dukascopy JSON archive.');
+      throw const FormatException('Expected a TVX JSON history archive.');
     }
     final bytes = <int>[];
     await for (final chunk in res.timeout(const Duration(seconds: 12))) {
@@ -349,7 +349,7 @@ Future<List<int>> _download(HttpClient client, Uri url) async {
         throw const FormatException('Oversized response');
       }
     }
-    if (bytes.isEmpty) throw const FormatException('Empty Dukascopy response.');
+    if (bytes.isEmpty) throw const FormatException('Empty TVX data response.');
     return bytes;
   }
 }
@@ -374,7 +374,7 @@ Future<int> dukascopyEarliest(Instrument market, String frame) async {
       .then((value) => jsonDecode(value) as Map<String, dynamic>));
   final dates = metadata[market.code?.toUpperCase()] ?? metadata[market.id];
   if (dates is! List || dates.length != 4) {
-    throw StateError('Missing Dukascopy history availability metadata');
+    throw StateError('Missing TVX history availability metadata');
   }
   final index = frame.endsWith('s')
       ? 0
@@ -431,7 +431,7 @@ Future<DukaHistoryPage> _dukascopyHistoryPage(
   final forward = after != null;
   final code = m.code;
   if (code == null || code.isEmpty) {
-    throw UnsupportedError('Missing Dukascopy instrument mapping.');
+    throw UnsupportedError('Missing TVX instrument mapping.');
   }
   final generation = _generation;
   final earliest = await dukascopyEarliest(m, frame);
@@ -491,7 +491,7 @@ Future<DukaHistoryPage> _dukascopyHistoryPage(
       List<Candle> decode(List<int> bytes) {
         final payload = jsonDecode(utf8.decode(bytes));
         if (payload is! Map<String, dynamic>) {
-          throw const FormatException('Invalid Dukascopy archive');
+          throw const FormatException('Invalid TVX history archive');
         }
         return decodeDuka(
           payload,

@@ -301,8 +301,9 @@ class _Bullion extends CustomPainter {
 Widget filters(
   List<String> values,
   String active,
-  ValueChanged<String> select,
-) => SizedBox(
+  ValueChanged<String> select, {
+  String Function(String)? labelBuilder,
+}) => SizedBox(
   height: 47,
   child: ListView.separated(
     scrollDirection: Axis.horizontal,
@@ -311,6 +312,7 @@ Widget filters(
     separatorBuilder: (_, _) => const SizedBox(width: 5),
     itemBuilder: (_, i) {
       final v = values[i];
+      final label = labelBuilder?.call(v) ?? v;
       return TextButton(
         style: TextButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -320,7 +322,7 @@ Widget filters(
         ),
         onPressed: () => select(v),
         child: Text(
-          v,
+          label,
           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
         ),
       );
@@ -425,6 +427,7 @@ class _SearchState extends State<SymbolSearch> {
               ['All feeds', ...providers],
               provider,
               (v) => setState(() => provider = v),
+              labelBuilder: (v) => v == 'All feeds' ? v : providerLabel(v),
             ),
           ),
           if (results.isEmpty)
@@ -737,7 +740,7 @@ class QuoteView extends StatelessWidget {
       failed
           ? 'Refresh failed'
           : delta == null
-          ? m.provider
+          ? providerLabel(m.provider)
           : '$sign${_price(delta)}  $sign${(delta / prev! * 100).toStringAsFixed(2)}%',
       style: TextStyle(
         color: color,

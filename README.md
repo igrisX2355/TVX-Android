@@ -10,6 +10,7 @@
   <img alt="Release build" src="https://img.shields.io/badge/Build-Release-FF6B35">
 </p>
 
+<p align="center">⚡ Faster and smoother than TradingView &nbsp; · &nbsp; 🧠 Built-in Pine script engine — run your Pine indicator scripts</p>
 <p align="center">📊 Charting &nbsp; · &nbsp; 🧭 Watchlists &nbsp; · &nbsp; 🧪 Paper trading &nbsp; · &nbsp; ⏪ Backtest replay</p>
 
 TVX is a mobile trading workspace for exploring markets, shaping a setup, and reviewing how it would have played out. Build your chart, study historical candles, then practice the idea in a paper account or replay it as a backtest.
@@ -41,3 +42,4 @@ TVX includes its own instrument catalogue and supports Binance spot pairs. TVX m
 See [BUILDING.md](BUILDING.md) for Android setup and build instructions.
 
 <p align="center"><strong>Manifested By Your Buddy 🤪</strong></p>
+<p align="center"><a href="https://t.me/ecoute_prj">Join the TVX Telegram channel 📣</a></p>

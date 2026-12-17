@@ -1273,7 +1273,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       );
       var recovered = false;
       for (final pane in group) {
-        if (pane.error?.startsWith('Dukascopy ticks paused.') == true) {
+        if (pane.error?.startsWith('TVX ticks paused.') == true) {
           pane.error = null;
           recovered = true;
         }
@@ -1310,7 +1310,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       if (!_live) return;
       for (final pane in group) {
         if (panes.contains(pane) && pane.tickCursor == cursors[pane]) {
-          pane.error = 'Dukascopy ticks paused. $e';
+          pane.error = 'TVX ticks paused. $e';
         }
       }
       setState(() {});

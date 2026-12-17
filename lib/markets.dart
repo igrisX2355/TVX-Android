@@ -96,8 +96,11 @@ class Candle {
 }
 
 const providers = ['Dukascopy', 'Binance'];
-String providerLabel(String provider) =>
-    provider == 'Dukascopy' ? 'TVX' : provider;
+String providerLabel(String provider) => switch (provider.toLowerCase()) {
+  'dukascopy' => 'TVX',
+  'binance' => 'Binance',
+  _ => provider,
+};
 const categories = [
   'Indices',
   'Forex',
