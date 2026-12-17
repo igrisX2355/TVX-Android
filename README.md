@@ -40,4 +40,4 @@ TVX includes its own instrument catalogue and supports Binance spot pairs. TVX m
 
 See [BUILDING.md](BUILDING.md) for Android setup and build instructions.
 
-<p align="center"><strong>Manifested By Srijan 😍</strong></p>
+<p align="center"><strong>Manifested By Your Buddy 🤪</strong></p>
