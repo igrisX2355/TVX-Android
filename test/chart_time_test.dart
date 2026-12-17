@@ -1,0 +1,31 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tvx_pro/chart_time.dart';
+
+void main() {
+  test(
+    'chart labels use selected timezone including fractional offsets and DST',
+    () {
+      final winter =
+          DateTime.utc(2026, 1, 15, 12).millisecondsSinceEpoch ~/ 1000;
+      final summer =
+          DateTime.utc(2026, 7, 15, 12).millisecondsSinceEpoch ~/ 1000;
+      expect(chartDate(winter, 'Asia/Kolkata').hour, 17);
+      expect(chartDate(winter, 'Asia/Kolkata').minute, 30);
+      expect(chartDate(winter, 'America/New_York').hour, 7);
+      expect(chartDate(summer, 'America/New_York').hour, 8);
+      expect(
+        chartTimezoneLabel('America/New_York', at: DateTime.utc(2026, 1, 15)),
+        'America/New_York (UTC−05:00)',
+      );
+      expect(
+        chartTimezoneLabel('America/New_York', at: DateTime.utc(2026, 7, 15)),
+        'America/New_York (UTC−04:00)',
+      );
+      expect(chartDate(winter, 'Unknown/Zone'), chartDate(winter, 'UTC'));
+      expect(
+        chartMidnight(2026, 7, 15, 'America/New_York'),
+        DateTime.utc(2026, 7, 15, 4).millisecondsSinceEpoch ~/ 1000,
+      );
+    },
+  );
+}
