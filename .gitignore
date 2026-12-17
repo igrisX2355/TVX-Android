@@ -33,6 +33,7 @@ migrate_working_dir/
 /build/
 android/local.properties
 **/.gradle/
+**/.kotlin/
 *.apk
 /coverage/
 
@@ -43,6 +44,7 @@ app.*.symbols
 app.*.map.json
 
 # Android Studio will place build artifacts here
+/android/build/
 /android/app/debug
 /android/app/profile
 /android/app/release
