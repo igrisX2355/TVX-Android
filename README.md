@@ -35,7 +35,7 @@ TVX is a mobile trading workspace for exploring markets, shaping a setup, and re
 
 ## Markets and data
 
-TVX includes its own instrument catalogue and supports Binance spot pairs. TVX market data uses an embedded Node runtime. Live quotes and downloads need an internet connection; paper trading and guest workspace data are stored on the device. Available history varies by instrument and interval.
+TVX includes its own instrument catalogue and supports Binance spot pairs. TVX market data uses own runtime.
 
 ## Build
 
