@@ -31,6 +31,8 @@ import 'trading.dart';
 import 'terminal_ui.dart';
 import 'paper_dashboard.dart';
 import 'duka_go.dart';
+import 'economic_calendar.dart';
+import 'timeframe_picker.dart';
 
 part 'chart_actions.dart';
 part 'study_settings.dart';
@@ -46,6 +48,18 @@ Future<List<Candle>> historyFor(Instrument m, String f, {int? before}) =>
     m.provider == 'Dukascopy'
     ? dukascopyHistory(m, f, before: before)
     : fetchHistory(m, f, before: before);
+
+const _telegramChannelUrl = 'https://t.me/ecoute_prj';
+const _externalLinks = MethodChannel('tvx/external');
+
+Future<void> _openExternalLink(String url) async {
+  try {
+    await _externalLinks.invokeMethod<void>('openUrl', url);
+  } catch (_) {
+    // The menu remains usable if a device has no browser handler.
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
@@ -105,6 +119,8 @@ class _Terminal extends StatefulWidget {
 class _IndicatorPicker extends StatefulWidget {
   const _IndicatorPicker({
     required this.selected,
+    required this.symbol,
+    required this.timeframe,
     required this.pine,
     required this.onToggle,
     required this.onEditor,
@@ -113,6 +129,7 @@ class _IndicatorPicker extends StatefulWidget {
     required this.onStudy,
   });
   final Set<String> selected;
+  final String symbol, timeframe;
   final bool pine;
   final Future<bool> Function(String) onStudy;
   final ValueChanged<String> onToggle;
@@ -138,7 +155,7 @@ class _IndicatorPickerState extends State<_IndicatorPicker> {
               .contains(query),
     );
     return FractionallySizedBox(
-      heightFactor: .88,
+      heightFactor: .9,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           16,
@@ -151,17 +168,31 @@ class _IndicatorPickerState extends State<_IndicatorPicker> {
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    'Indicators  /  ${selected.length + (pine ? 1 : 0)} active',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 19,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Indicators',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 20,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${selected.length + (pine ? 1 : 0)} active on ${widget.symbol} · ${widget.timeframe}',
+                        style: const TextStyle(
+                          color: TerminalColors.muted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                TextButton(
+                TextButton.icon(
                   onPressed: widget.onEditor,
-                  child: const Text('Pine Editor'),
+                  icon: const Icon(Icons.code, size: 17),
+                  label: const Text('Pine Editor'),
                 ),
               ],
             ),
@@ -193,6 +224,21 @@ class _IndicatorPickerState extends State<_IndicatorPicker> {
                 ],
               ),
             ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(2, 8, 2, 3),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'BUILT-IN INDICATORS',
+                  style: TextStyle(
+                    color: TerminalColors.muted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: .8,
+                  ),
+                ),
+              ),
+            ),
             const Divider(),
             Expanded(
               child: ListView(
@@ -213,53 +259,68 @@ class _IndicatorPickerState extends State<_IndicatorPicker> {
                   if (results.isEmpty)
                     const ListTile(title: Text('No matching indicators')),
                   for (final d in results)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        d.pane == IndicatorPane.overlay
-                            ? Icons.show_chart
-                            : Icons.equalizer,
-                        color: selected.contains(d.id) ? accent : muted,
+                    Container(
+                      decoration: BoxDecoration(
+                        color: selected.contains(d.id)
+                            ? TerminalColors.field
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(7),
                       ),
-                      title: Text(d.name),
-                      subtitle: Text(
-                        d.id == 'pro-qt-kz'
-                            ? 'Native  /  Quarters, SMT and killzones'
-                            : d.category,
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (d.id != 'pro-qt-kz' && selected.contains(d.id))
-                            IconButton(
-                              onPressed: () async {
-                                final removed = await widget.onStudy(d.id);
-                                if (mounted && removed) {
-                                  setState(() => selected.remove(d.id));
-                                }
-                              },
-                              tooltip: '${d.name} settings',
-                              icon: const Icon(Icons.tune, size: 20),
+                      margin: const EdgeInsets.only(bottom: 2),
+                      child: ListTile(
+                        dense: true,
+                        minTileHeight: 58,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        leading: Icon(
+                          d.pane == IndicatorPane.overlay
+                              ? Icons.show_chart
+                              : Icons.equalizer,
+                          color: selected.contains(d.id)
+                              ? TerminalColors.ink
+                              : TerminalColors.muted,
+                        ),
+                        title: Text(d.name),
+                        subtitle: Text(
+                          d.id == 'pro-qt-kz'
+                              ? 'Native  /  Quarters, SMT and killzones'
+                              : d.category,
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (d.id != 'pro-qt-kz' && selected.contains(d.id))
+                              IconButton(
+                                onPressed: () async {
+                                  final removed = await widget.onStudy(d.id);
+                                  if (mounted && removed) {
+                                    setState(() => selected.remove(d.id));
+                                  }
+                                },
+                                tooltip: '${d.name} settings',
+                                icon: const Icon(Icons.tune, size: 20),
+                              ),
+                            if (d.id == 'pro-qt-kz')
+                              IconButton(
+                                onPressed: widget.onSettings,
+                                tooltip: 'Pro QT KZ settings',
+                                icon: const Icon(Icons.tune),
+                              ),
+                            Icon(
+                              selected.contains(d.id)
+                                  ? Icons.remove
+                                  : Icons.add,
                             ),
-                          if (d.id == 'pro-qt-kz')
-                            IconButton(
-                              onPressed: widget.onSettings,
-                              tooltip: 'Pro QT KZ settings',
-                              icon: const Icon(Icons.tune),
-                            ),
-                          Icon(
-                            selected.contains(d.id)
-                                ? Icons.remove_circle_outline
-                                : Icons.add_circle_outline,
-                          ),
-                        ],
+                          ],
+                        ),
+                        onTap: () {
+                          widget.onToggle(d.id);
+                          setState(() {
+                            if (!selected.add(d.id)) selected.remove(d.id);
+                          });
+                        },
                       ),
-                      onTap: () {
-                        widget.onToggle(d.id);
-                        setState(() {
-                          if (!selected.add(d.id)) selected.remove(d.id);
-                        });
-                      },
                     ),
                 ],
               ),
@@ -488,6 +549,12 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final quotes = <String, List<Candle>>{};
   final busy = <String>{}, failed = <String>{}, folded = <String>{};
   final records = <String, String>{};
+  List<CalendarEvent> _economicCalendarEvents = const [];
+  final Set<String> starredDrawingTools = {};
+  Timer? _favoriteSaveTimer;
+  Set<String> _economicCalendarCurrencies = Set.of(defaultCalendarCurrencies);
+  static const _economicCalendarTimezone = 'Local';
+  int _economicCalendarGeneration = 0;
   final _visitedTabs = <int>{0};
   int tab = 0, active = 0;
   int symbolDirection = 1;
@@ -505,8 +572,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       selectingReplayCandle = false,
       paused = false,
       full = false;
+  bool _telegramPromptShown = false;
   bool get selectingCandle => choosing || selectingReplayCandle;
-  Timer? refresh, play;
+  Timer? refresh, play, _economicCalendarTimer;
   int? cursor;
   List<List<num>>? replaySnapshot;
   bool _extendingReplay = false;
@@ -713,6 +781,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final data = widget.app.initial;
+    _telegramPromptShown = data['telegramPromptShown'] == true;
     catalog = {for (final m in widget.app.markets) m.key: m};
     for (final raw in data['customMarkets'] ?? const []) {
       final m = Instrument.fromJson(raw);
@@ -771,8 +840,27 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         if (i >= panes.length) break;
         _restorePaneState(panes[i], Map<String, dynamic>.from(v));
       }
-      records.addAll((data['records'] as Map).cast<String, String>());
     }
+    records.addAll(
+      ((data['records'] as Map?) ?? const {}).cast<String, String>(),
+    );
+    records.remove('tv_economic_calendar_base_url_v1');
+    final savedDrawingStars = records['tvx_starred_drawing_tools_v1'];
+    if (savedDrawingStars != null) {
+      try {
+        starredDrawingTools.addAll(
+          (jsonDecode(savedDrawingStars) as List).whereType<String>().where(
+            (id) => drawingToolCatalog.any((tool) => tool.id == id),
+          ),
+        );
+      } catch (_) {
+        records.remove('tvx_starred_drawing_tools_v1');
+      }
+    }
+    _economicCalendarCurrencies = validCalendarCurrencies(
+      records['tv_economic_calendar_currencies_v1']?.split(','),
+    );
+    records.remove('tv_economic_calendar_country_v1');
     if (data['book'] != null) {
       book.restore(data['book']);
       _restoredPositions.addAll(
@@ -869,6 +957,11 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       }
     }
     book.addListener(_bookChanged);
+    unawaited(_loadEconomicCalendarEvents());
+    _economicCalendarTimer = Timer.periodic(
+      const Duration(hours: 6),
+      (_) => _loadEconomicCalendarEvents(),
+    );
     if (widget.app.history == historyFor || widget.app.dukaSource != null) {
       _dukaTimer = Timer.periodic(
         const Duration(seconds: 1),
@@ -881,21 +974,28 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         _onKline,
         _refresh,
         trade: _onTrade,
+        seed: _seedBinance45m,
       );
     }
     _refresh();
     refresh = Timer.periodic(const Duration(seconds: 30), (_) => _refresh());
+    if (!_telegramPromptShown) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showTelegramWelcome();
+      });
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     paused = state != AppLifecycleState.resumed;
-    _priceUpdates.value++;
+    _queuePriceUpdate();
     if (paused) {
       play?.cancel();
       save();
       _binance?.subscribe({});
     } else {
+      _loadEconomicCalendarEvents();
       _refresh();
     }
   }
@@ -903,6 +1003,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   @override
   void dispose() {
     refresh?.cancel();
+    _economicCalendarTimer?.cancel();
+    _favoriteSaveTimer?.cancel();
     _dukaTimer?.cancel();
     _quotePaintTimer?.cancel();
     for (final timer in _dukaRetryTimers.values) {
@@ -923,6 +1025,34 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(text)));
     }
+  }
+
+  Future<void> _loadEconomicCalendarEvents() async {
+    final generation = ++_economicCalendarGeneration;
+    final now = DateTime.now();
+    final start = DateTime.utc(now.year, now.month, now.day);
+    final end = start.add(const Duration(days: 31));
+    try {
+      final events = await const EconomicCalendarClient().fetchRange(
+        start,
+        end,
+        timezone: _economicCalendarTimezone,
+        currencies: Set.of(_economicCalendarCurrencies),
+      );
+      if (!mounted || generation != _economicCalendarGeneration) return;
+      change(() => _economicCalendarEvents = events);
+    } catch (_) {
+      if (!mounted || generation != _economicCalendarGeneration) return;
+      change(() => _economicCalendarEvents = const []);
+    }
+  }
+
+  void _showChartEconomicEvent(ChartEventMarker event) {
+    final localDate = chartDate(event.time, _economicCalendarTimezone);
+    _openFullEconomicCalendar(
+      initialDate: localDate,
+      highlightEventId: event.id,
+    );
   }
 
   void _restorePaneState(_Pane pane, RowData v) {
@@ -1112,6 +1242,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   ];
 
   void save() {
+    _favoriteSaveTimer?.cancel();
+    _favoriteSaveTimer = null;
     _captureReplay();
     if (!replay) replaySnapshot = null;
     widget.app.store
@@ -1129,6 +1261,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           'panes': panes.map((p) => p.json()).toList(),
           'book': book.toWorkspaceJson(),
           'records': records,
+          'telegramPromptShown': _telegramPromptShown,
           if (replay)
             'replay': {
               'cursor': cursor,
@@ -1143,12 +1276,54 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         .catchError((Object e) => message('Could not save workspace. $e'));
   }
 
+  void _showTelegramWelcome() {
+    if (_telegramPromptShown || !mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Stay in the loop'),
+        content: const Text(
+          'Join the TVX Telegram channel for release notes, market updates and app news.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => _openExternalLink(_telegramChannelUrl),
+            child: const Text('Join on Telegram'),
+          ),
+          FilledButton(
+            onPressed: () {
+              _telegramPromptShown = true;
+              save();
+              Navigator.pop(ctx);
+            },
+            child: const Text('Okay'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void change(VoidCallback fn) {
     setState(fn);
     save();
   }
 
+  void _toggleDrawingFavorite(String id) {
+    if (!starredDrawingTools.add(id)) starredDrawingTools.remove(id);
+    records['tvx_starred_drawing_tools_v1'] = jsonEncode(
+      starredDrawingTools.toList()..sort(),
+    );
+    _scheduleFavoriteSave();
+  }
+
+  void _scheduleFavoriteSave() {
+    _favoriteSaveTimer?.cancel();
+    _favoriteSaveTimer = Timer(const Duration(milliseconds: 300), save);
+  }
+
   final _priceUpdates = ValueNotifier<int>(0);
+  bool _priceUpdateQueued = false;
   final _quoteUpdates = ValueNotifier<int>(0);
   Timer? _quotePaintTimer;
   Timer? _dukaTimer;
@@ -1157,6 +1332,15 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final _dukaRetryTimers = <String, Timer>{};
   final _dukaQuoteCursor = <String, int>{};
   final _quoteSnapshots = <String, int>{};
+
+  void _queuePriceUpdate() {
+    if (_priceUpdateQueued) return;
+    _priceUpdateQueued = true;
+    WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _priceUpdateQueued = false;
+      if (mounted) _priceUpdates.value++;
+    });
+  }
 
   void _scheduleQuotePaint() {
     if (!mounted || _quotePaintTimer?.isActive == true) return;
@@ -1316,7 +1500,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       setState(() {});
     } finally {
       _polling.remove(market.key);
-      if (mounted) _priceUpdates.value++;
+      if (mounted) _queuePriceUpdate();
     }
   }
 
@@ -1342,6 +1526,17 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     });
   }
 
+  Future<List<Candle>> _seedBinance45m(String channel) async {
+    final id = channel.split('@').first.toUpperCase();
+    final market = catalog.values
+        .where(
+          (candidate) => candidate.provider == 'Binance' && candidate.id == id,
+        )
+        .firstOrNull;
+    if (market == null) return const <Candle>[];
+    return widget.app.history(market, '15m');
+  }
+
   // Trades drive the close and intrabar stops. The exchange's cumulative
   // kline owns volume, so a trade arriving twice cannot inflate it.
   void _onTrade(String pair, int ms, double price) {
@@ -1349,6 +1544,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     final seen = <String>{};
     void apply(Instrument m, String frame, Candle? previous) {
       if (m.provider != 'Binance' ||
+          frame == '45m' ||
           m.id != pair ||
           previous == null ||
           !seen.add(frame)) {
@@ -1406,6 +1602,16 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           continue;
         }
         final previous = pane.bars.lastOrNull;
+        if (pane.frame == '45m' && previous?.time == bar.time) {
+          bar = Candle(
+            bar.time,
+            previous!.open,
+            max(previous.high, bar.high),
+            min(previous.low, bar.low),
+            bar.close,
+            max(previous.volume, bar.volume),
+          );
+        }
         if (previous != null &&
             (bar.time < previous.time ||
                 bar.time == previous.time && bar.volume < previous.volume)) {
@@ -1447,10 +1653,21 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         continue;
       }
       final last = a['replayTime'] as int;
+      final replayBar = a['replayBar'] as Map;
+      if (f == '45m' && replayBar['time'] == bar.time) {
+        bar = Candle(
+          bar.time,
+          (replayBar['open'] as num).toDouble(),
+          max((replayBar['high'] as num).toDouble(), bar.high),
+          min((replayBar['low'] as num).toDouble(), bar.low),
+          bar.close,
+          max((replayBar['volume'] as num).toDouble(), bar.volume),
+        );
+      }
       if (bar.time > barEnd(Candle(last, 0, 0, 0, 0, 0), f)) {
         _refreshPaper(a);
       } else if (bar.time > last ||
-          bar.time == last && bar.volume >= a['replayBar']['volume']) {
+          bar.time == last && bar.volume >= replayBar['volume']) {
         if (_restoredPositions.remove(a['id']) && bar.time == last) {
           book.firstPaperSnapshot(m, f, bar);
         } else {
@@ -1458,7 +1675,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         }
       }
     }
-    _priceUpdates.value++;
+    _queuePriceUpdate();
     if (tab == 0 || tab == 2) {
       _scheduleQuotePaint();
     } else if (tab != 1) {
@@ -1714,7 +1931,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) {
-        _priceUpdates.value++;
+        _queuePriceUpdate();
         setState(() {});
       }
     }
@@ -1862,7 +2079,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                 : pane.plots;
             target['Pine ${e.key}'] = line;
           }
-          _priceUpdates.value++;
+          _queuePriceUpdate();
         }
       } catch (e) {
         if (current()) {
@@ -2115,15 +2332,18 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
             for (var index = 0; index < 4; index++)
               TickerMode(
                 enabled: index == tab,
-                child: RepaintBoundary(
-                  child: !_visitedTabs.contains(index)
-                      ? const SizedBox.expand()
-                      : switch (index) {
-                          0 => marketScreen(false),
-                          1 => terminal(wide),
-                          2 => marketScreen(true),
-                          _ => guestMenu(),
-                        },
+                child: Offstage(
+                  offstage: index != tab,
+                  child: RepaintBoundary(
+                    child: !_visitedTabs.contains(index)
+                        ? const SizedBox.expand()
+                        : switch (index) {
+                            0 => marketScreen(false),
+                            1 => terminal(wide),
+                            2 => marketScreen(true),
+                            _ => guestMenu(),
+                          },
+                  ),
                 ),
               ),
           ],
@@ -2290,6 +2510,22 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                         child: PricePane(
                           key: ValueKey('${item.m.key}$displayFrame$replay'),
                           instrument: item.m,
+                          events: [
+                            for (final event in _economicCalendarEvents)
+                              ChartEventMarker(
+                                id: event.id,
+                                time: event.time.millisecondsSinceEpoch ~/ 1000,
+                                title: event.title,
+                                currency: event.currency,
+                                impact: event.impact,
+                                timezone: _economicCalendarTimezone,
+                                actual: event.actual,
+                                forecast: event.forecast,
+                                previous: event.previous,
+                                comment: event.comment,
+                              ),
+                          ],
+                          onEventTap: _showChartEconomicEvent,
                           isActive: tab == 1,
                           frame: displayFrame,
                           timezone: item.timezone,
@@ -2424,6 +2660,23 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                       original.locked) {
                                     return;
                                   }
+                                  final alertId = original.original?['alertId'];
+                                  if (alertId is String &&
+                                      moved.points.isNotEmpty) {
+                                    try {
+                                      book.amendAlert(
+                                        item.m,
+                                        item.frame,
+                                        replay,
+                                        alertId,
+                                        visible(item).last,
+                                        moved.points.first.price,
+                                      );
+                                    } catch (e) {
+                                      message('$e');
+                                      return;
+                                    }
+                                  }
                                   change(() {
                                     item.replaceDrawings([
                                       for (final d in item.drawings)
@@ -2527,34 +2780,216 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> moreChartTools() => _actionSheet('More chart tools', [
-    if (!replay && !choosing)
-      ('Start backtest', Icons.fast_rewind_outlined, selectReplay),
-    ('Chart screenshot', Icons.photo_camera_outlined, _saveChartImage),
-    ('Pine Editor', Icons.code, editor),
-    ('Paper dashboard', Icons.account_balance_wallet_outlined, paperDashboard),
-    ('Layout setup', Icons.grid_view, chooseLayout),
-    ('Add symbol', Icons.add_circle_outline, search),
-    ('Go to date', Icons.calendar_today_outlined, goToDate),
-    ('Chart type', Icons.candlestick_chart_outlined, chartType),
-    ('Object tree', Icons.layers_outlined, objectTree),
-    (
-      'Fullscreen',
-      full ? Icons.fullscreen_exit : Icons.fullscreen,
-      () => setState(() => full = !full),
-    ),
-    ('Crosshair', Icons.gps_fixed, toggleCrosshair),
-    ('Chart settings', Icons.settings_outlined, chartSettings),
-    ('Grid', Icons.grid_4x4, () => change(() => p.grid = !p.grid)),
-    ('Date range', Icons.date_range_outlined, dateRange),
-    ('Reset chart view', Icons.settings_backup_restore, resetChart),
-    if (p.m.provider == 'Dukascopy' && !replay && !choosing)
-      (
-        'Backtest from CSV',
-        Icons.file_open_outlined,
-        () => importCandles(active),
-      ),
-  ]);
+  Future<void> moreChartTools() async {
+    play?.cancel();
+    final selected = await showTerminalSheet<VoidCallback>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      enableDrag: false,
+      showDragHandle: false,
+      sheetAnimationStyle: _sheetMotion,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        void pick(VoidCallback action) => Navigator.pop(ctx, action);
+        Widget section(String title) => SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 16, 9),
+            child: Text(
+              title.toUpperCase(),
+              style: const TextStyle(
+                color: TerminalColors.muted,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: .8,
+              ),
+            ),
+          ),
+        );
+        Widget rows(List<_Action> actions) => SliverList.builder(
+          itemCount: actions.length,
+          itemBuilder: (context, index) {
+            final action = actions[index];
+            final callback = action.$3;
+            return ListTile(
+              minTileHeight: 54,
+              leading: Icon(action.$2, size: 21),
+              title: Text(action.$1),
+              trailing: const Icon(Icons.chevron_right, size: 20),
+              enabled: callback != null,
+              onTap: callback == null ? null : () => pick(callback),
+            );
+          },
+        );
+        final quick = <_Action>[
+          ('Layout', Icons.grid_view, chooseLayout),
+          (
+            full ? 'Exit fullscreen' : 'Fullscreen',
+            full ? Icons.fullscreen_exit : Icons.fullscreen,
+            () => setState(() => full = !full),
+          ),
+          (
+            p.crosshair ? 'Crosshair on' : 'Crosshair',
+            Icons.gps_fixed,
+            toggleCrosshair,
+          ),
+          (
+            p.grid ? 'Grid on' : 'Grid',
+            Icons.grid_4x4,
+            () => change(() => p.grid = !p.grid),
+          ),
+        ];
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: .84,
+          minChildSize: .42,
+          maxChildSize: .96,
+          builder: (ctx, scroll) => Material(
+            color: TerminalColors.panel,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+            clipBehavior: Clip.antiAlias,
+            child: CustomScrollView(
+              controller: scroll,
+              slivers: [
+                SliverAppBar(
+                  primary: false,
+                  pinned: true,
+                  automaticallyImplyLeading: false,
+                  backgroundColor: TerminalColors.panel,
+                  surfaceTintColor: Colors.transparent,
+                  scrolledUnderElevation: 0,
+                  toolbarHeight: 84,
+                  titleSpacing: 20,
+                  title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('More chart tools'),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${p.m.symbol} · TVX · ${_chartFrame(p)}',
+                        style: const TextStyle(
+                          color: TerminalColors.muted,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    IconButton(
+                      tooltip: 'Close chart tools',
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close, size: 20),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+                  sliver: SliverGrid.builder(
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 4,
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          childAspectRatio: .96,
+                        ),
+                    itemCount: quick.length,
+                    itemBuilder: (context, index) {
+                      final action = quick[index];
+                      final isSelected =
+                          index == 2 && p.crosshair || index == 3 && p.grid;
+                      return Material(
+                        color: TerminalColors.field,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          side: BorderSide(
+                            color: isSelected
+                                ? TerminalColors.muted
+                                : TerminalColors.line,
+                          ),
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => pick(action.$3!),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                action.$2,
+                                size: 21,
+                                color: isSelected
+                                    ? TerminalColors.blue
+                                    : TerminalColors.ink,
+                              ),
+                              const SizedBox(height: 8),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 3,
+                                ),
+                                child: Text(
+                                  action.$1,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                section('Analysis & trading'),
+                rows([
+                  ('Pine Editor', Icons.code, editor),
+                  if (!replay && !choosing)
+                    (
+                      'Start backtest',
+                      Icons.fast_rewind_outlined,
+                      selectReplay,
+                    ),
+                  (
+                    'Paper dashboard',
+                    Icons.account_balance_wallet_outlined,
+                    paperDashboard,
+                  ),
+                  (
+                    'Chart screenshot',
+                    Icons.photo_camera_outlined,
+                    _saveChartImage,
+                  ),
+                ]),
+                section('Chart'),
+                rows([
+                  ('Add symbol', Icons.add_circle_outline, search),
+                  ('Chart type', Icons.candlestick_chart_outlined, chartType),
+                  ('Go to date', Icons.calendar_today_outlined, goToDate),
+                  ('Date range', Icons.date_range_outlined, dateRange),
+                  ('Object tree', Icons.layers_outlined, objectTree),
+                  ('Chart settings', Icons.settings_outlined, chartSettings),
+                  (
+                    'Reset chart view',
+                    Icons.settings_backup_restore,
+                    resetChart,
+                  ),
+                  if (p.m.provider == 'Dukascopy' && !replay && !choosing)
+                    (
+                      'Backtest from CSV',
+                      Icons.file_open_outlined,
+                      () => importCandles(active),
+                    ),
+                ]),
+                const SliverToBoxAdapter(child: SizedBox(height: 20)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (mounted && selected != null) selected();
+  }
 
   Widget terminal(bool wide) {
     VoidCallback? historyAction(bool redo) =>
@@ -2640,22 +3075,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            IconButton(
-              tooltip: p.starredFrames.contains(p.frame)
-                  ? 'Remove starred timeframe'
-                  : 'Star timeframe',
-              onPressed: choosing ? null : toggleFrameStar,
-              visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 34, height: 44),
-              padding: EdgeInsets.zero,
-              icon: Icon(
-                p.starredFrames.contains(p.frame)
-                    ? Icons.star
-                    : Icons.star_border,
-                color: p.starredFrames.contains(p.frame) ? accent : null,
-                size: 20,
-              ),
-            ),
+            _starredItemsMenu(),
             if (!choosing) tool('Drawing tools', Icons.draw_outlined, draw),
             tool('Indicators', Icons.query_stats, indicators),
             if (!choosing)
@@ -2683,76 +3103,6 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
               'Fullscreen',
               full ? Icons.fullscreen_exit : Icons.fullscreen,
               () => setState(() => full = !full),
-            ),
-            PopupMenuButton<String>(
-              key: const ValueKey('starred-items-menu'),
-              tooltip: 'Starred items',
-              enabled: !replay && !choosing,
-              icon: const Icon(Icons.star_border),
-              onSelected: (selection) {
-                if (selection.startsWith('frame:')) {
-                  open(p.m, frame: selection.substring(6));
-                } else if (selection.startsWith('style:')) {
-                  final style = selection.substring(6);
-                  change(() => p.style = style);
-                }
-              },
-              itemBuilder: (_) => [
-                if (p.starredFrames.isNotEmpty) ...[
-                  const PopupMenuItem<String>(
-                    enabled: false,
-                    height: 32,
-                    child: Text('TIMEFRAMES'),
-                  ),
-                  for (final frame in p.starredFrames)
-                    PopupMenuItem(
-                      value: 'frame:$frame',
-                      child: Row(
-                        children: [
-                          const Icon(Icons.schedule, size: 18),
-                          const SizedBox(width: 10),
-                          Text(frame),
-                          if (frame == p.frame) ...[
-                            const Spacer(),
-                            const Icon(Icons.check, size: 18),
-                          ],
-                        ],
-                      ),
-                    ),
-                ],
-                if (p.starredFrames.isNotEmpty && p.starredStyles.isNotEmpty)
-                  const PopupMenuDivider(),
-                if (p.starredStyles.isNotEmpty) ...[
-                  const PopupMenuItem<String>(
-                    enabled: false,
-                    height: 32,
-                    child: Text('CHART TYPES'),
-                  ),
-                  for (final style in p.starredStyles)
-                    PopupMenuItem(
-                      value: 'style:$style',
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.candlestick_chart_outlined,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 10),
-                          Text(style),
-                          if (style == p.style) ...[
-                            const Spacer(),
-                            const Icon(Icons.check, size: 18),
-                          ],
-                        ],
-                      ),
-                    ),
-                ],
-                if (p.starredFrames.isEmpty && p.starredStyles.isEmpty)
-                  const PopupMenuItem<String>(
-                    enabled: false,
-                    child: Text('Star timeframes or chart types to add them'),
-                  ),
-              ],
             ),
           ];
     return Column(
@@ -3028,7 +3378,13 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(),
       builder: (_) => FractionallySizedBox(
         heightFactor: .96,
-        child: _DrawingPicker(p, change, initialGroup: group),
+        child: _DrawingPicker(
+          p,
+          change,
+          starred: starredDrawingTools,
+          onToggleFavorite: _toggleDrawingFavorite,
+          initialGroup: group,
+        ),
       ),
     );
     if (selected == null || !mounted) return;
@@ -3075,6 +3431,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       }
       return;
     }
+    _activateDrawingTool(selected);
+  }
+
+  void _activateDrawingTool(String selected) {
     if (choosing || (p.locked && selected != 'crosshair')) {
       message(
         choosing
@@ -3205,7 +3565,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
 
   Future<void> editDrawing(_Pane item, ChartDrawing drawing) async {
     play?.cancel();
-    final result = await showTerminalSheet<Object>(
+    var result = await showTerminalSheet<Object>(
       context: context,
       sheetAnimationStyle: _sheetMotion,
       isScrollControlled: true,
@@ -3221,11 +3581,49 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     final index = next.indexOf(drawing);
     if (index < 0) return;
     if (result is ChartDrawing) {
+      final alertId = drawing.original?['alertId'];
+      if (alertId is String && result.points.isNotEmpty) {
+        try {
+          book.amendAlert(
+            item.m,
+            item.frame,
+            replay,
+            alertId,
+            visible(item).last,
+            result.points.first.price,
+          );
+        } catch (e) {
+          message('$e');
+          return;
+        }
+      }
+      if (drawing.original?['alertId'] is String && result.style != 'dotted') {
+        result = ChartDrawing(
+          result.tool,
+          result.points,
+          text: result.text,
+          color: result.color,
+          width: result.width,
+          style: 'dotted',
+          locked: result.locked,
+          sessionId: result.sessionId,
+          original: result.original,
+        );
+      }
       next[index] = result.ownedBy(
         drawing.sessionId,
         metadata: result.original,
       );
     } else if (result == 'delete') {
+      final alertId = drawing.original?['alertId'];
+      if (alertId is String) {
+        try {
+          book.cancelAction(item.m, item.frame, replay, alertId);
+        } catch (e) {
+          message('$e');
+          return;
+        }
+      }
       next.removeAt(index);
     }
     change(() => item.replaceDrawings(next));
@@ -4575,10 +4973,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                   final stars = title == 'Timeframe'
                                       ? p.starredFrames
                                       : p.starredStyles;
-                                  change(() {
-                                    if (!stars.add(name)) stars.remove(name);
-                                  });
+                                  if (!stars.add(name)) stars.remove(name);
                                   update(() {});
+                                  _scheduleFavoriteSave();
                                 },
                                 icon: Icon(
                                   (title == 'Timeframe'
@@ -4603,7 +5000,22 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     final choices = timeframesFor(p.m)
         .where((f) => !replay || !p.offline || canAggregateReplay(p.frame, f))
         .toList();
-    final choice = await options('Timeframe', choices);
+    final choice = await showTerminalSheet<String>(
+      context: context,
+      sheetAnimationStyle: _sheetMotion,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => TimeframePicker(
+        choices: choices,
+        current: _chartFrame(pane),
+        starred: pane.starredFrames,
+        onToggleStar: (frame) {
+          if (!pane.starredFrames.add(frame)) pane.starredFrames.remove(frame);
+          _scheduleFavoriteSave();
+        },
+      ),
+    );
     if (choice == null || !mounted || pane != p || id != book.activeReplayId)
       return;
     if (!replay) {
@@ -4628,10 +5040,99 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     });
   }
 
-  void toggleFrameStar() => change(() {
-    if (!p.starredFrames.add(_chartFrame(p)))
-      p.starredFrames.remove(_chartFrame(p));
-  });
+  Widget _starredItemsMenu() => PopupMenuButton<String>(
+    key: const ValueKey('starred-items-menu'),
+    popUpAnimationStyle: TerminalMotion.popup(context),
+    tooltip: 'Starred items',
+    enabled: !replay && !choosing,
+    icon: const Icon(Icons.star_border),
+    onSelected: (selection) {
+      if (selection.startsWith('frame:')) {
+        open(p.m, frame: selection.substring(6));
+      } else if (selection.startsWith('style:')) {
+        final style = selection.substring(6);
+        change(() => p.style = style);
+      } else if (selection.startsWith('drawing:')) {
+        _activateDrawingTool(selection.substring('drawing:'.length));
+      }
+    },
+    itemBuilder: (_) => [
+      if (p.starredFrames.isNotEmpty) ...[
+        const PopupMenuItem<String>(
+          enabled: false,
+          height: 32,
+          child: Text('TIMEFRAMES'),
+        ),
+        for (final frame in p.starredFrames)
+          PopupMenuItem(
+            value: 'frame:$frame',
+            child: Row(
+              children: [
+                const Icon(Icons.schedule, size: 18),
+                const SizedBox(width: 10),
+                Text(frame),
+                if (frame == p.frame) ...[
+                  const Spacer(),
+                  const Icon(Icons.check, size: 18),
+                ],
+              ],
+            ),
+          ),
+      ],
+      if (p.starredFrames.isNotEmpty && p.starredStyles.isNotEmpty)
+        const PopupMenuDivider(),
+      if (p.starredStyles.isNotEmpty) ...[
+        const PopupMenuItem<String>(
+          enabled: false,
+          height: 32,
+          child: Text('CHART TYPES'),
+        ),
+        for (final style in p.starredStyles)
+          PopupMenuItem(
+            value: 'style:$style',
+            child: Row(
+              children: [
+                const Icon(Icons.candlestick_chart_outlined, size: 18),
+                const SizedBox(width: 10),
+                Text(style),
+                if (style == p.style) ...[
+                  const Spacer(),
+                  const Icon(Icons.check, size: 18),
+                ],
+              ],
+            ),
+          ),
+      ],
+      if (starredDrawingTools.isNotEmpty) ...[
+        if (p.starredFrames.isNotEmpty || p.starredStyles.isNotEmpty)
+          const PopupMenuDivider(),
+        const PopupMenuItem<String>(
+          enabled: false,
+          height: 32,
+          child: Text('DRAWING TOOLS'),
+        ),
+        for (final tool in drawingToolCatalog)
+          if (starredDrawingTools.contains(tool.id))
+            PopupMenuItem(
+              value: 'drawing:${tool.id}',
+              child: Row(
+                children: [
+                  Icon(_drawingIcon(tool.id), size: 18),
+                  const SizedBox(width: 10),
+                  Flexible(child: Text(tool.name)),
+                ],
+              ),
+            ),
+      ],
+      if (p.starredFrames.isEmpty &&
+          p.starredStyles.isEmpty &&
+          starredDrawingTools.isEmpty)
+        const PopupMenuItem<String>(
+          enabled: false,
+          child: Text('Star items to add them'),
+        ),
+    ],
+  );
 
   Future<void> chooseLayout() async {
     if (replay || choosing) {
@@ -4723,6 +5224,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx) => _IndicatorPicker(
+        symbol: p.m.symbol,
+        timeframe: _chartFrame(p),
         onSettings: qtSettings,
         onStudy: (id) => studySettings(p, id),
         selected: {...p.activeIndicators},
@@ -4935,6 +5438,11 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ('Backtest dashboard', Icons.bar_chart, dashboard),
         ('Market providers', Icons.manage_search, search),
         ('Settings & local data', Icons.settings_outlined, backupMenu),
+        (
+          'TVX Telegram channel',
+          Icons.send_rounded,
+          () => _openExternalLink(_telegramChannelUrl),
+        ),
       ])
         ListTile(
           leading: Icon(icon),

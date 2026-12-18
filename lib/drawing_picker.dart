@@ -5,10 +5,18 @@ const _drawingInk = TerminalColors.ink;
 const _drawingMuted = muted;
 
 class _DrawingPicker extends StatefulWidget {
-  const _DrawingPicker(this.pane, this.change, {this.initialGroup});
+  const _DrawingPicker(
+    this.pane,
+    this.change, {
+    required this.starred,
+    required this.onToggleFavorite,
+    this.initialGroup,
+  });
 
   final _Pane pane;
   final ValueChanged<VoidCallback> change;
+  final Set<String> starred;
+  final ValueChanged<String> onToggleFavorite;
   final String? initialGroup;
 
   @override
@@ -17,10 +25,12 @@ class _DrawingPicker extends StatefulWidget {
 
 class _DrawingPickerState extends State<_DrawingPicker> {
   final search = TextEditingController();
+  late Set<String> starred;
   String group = 'Trend tools';
   @override
   void initState() {
     super.initState();
+    starred = Set.of(widget.starred);
     if (widget.initialGroup != null &&
         drawingToolCatalog.any((tool) => tool.group == widget.initialGroup)) {
       group = widget.initialGroup!;
@@ -282,6 +292,15 @@ class _DrawingPickerState extends State<_DrawingPicker> {
                                     tool.id == 'crosshair'
                                         ? p.crosshair
                                         : p.drawing && p.drawingTool == tool.id,
+                                    starred.contains(tool.id),
+                                    () {
+                                      setState(() {
+                                        if (!starred.add(tool.id)) {
+                                          starred.remove(tool.id);
+                                        }
+                                      });
+                                      widget.onToggleFavorite(tool.id);
+                                    },
                                   );
                                 }, childCount: tools.length),
                               );
@@ -299,9 +318,16 @@ class _DrawingPickerState extends State<_DrawingPicker> {
 }
 
 class _DrawingTile extends StatelessWidget {
-  const _DrawingTile(this.tool, this.selected);
+  const _DrawingTile(
+    this.tool,
+    this.selected,
+    this.starred,
+    this.onToggleFavorite,
+  );
   final DrawingToolDefinition tool;
   final bool selected;
+  final bool starred;
+  final VoidCallback onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -317,37 +343,70 @@ class _DrawingTile extends StatelessWidget {
             side: BorderSide(color: selected ? accent : TerminalColors.line),
           ),
           clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => Navigator.pop(context, tool.id),
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _DrawingGlyph(tool.id, ink),
-                  const SizedBox(height: 5),
-                  Flexible(
-                    child: LayoutBuilder(
-                      builder: (_, bounds) => FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: SizedBox(
-                          width: bounds.maxWidth,
-                          child: Text(
-                            tool.name,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 12,
-                              height: 1.2,
-                              color: ink,
+          child: Stack(
+            children: [
+              InkWell(
+                onTap: () => Navigator.pop(context, tool.id),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _DrawingGlyph(tool.id, ink),
+                      const SizedBox(height: 5),
+                      Flexible(
+                        child: LayoutBuilder(
+                          builder: (_, bounds) => FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: SizedBox(
+                              width: bounds.maxWidth,
+                              child: Text(
+                                tool.name,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.2,
+                                  color: ink,
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 0,
+                right: 0,
+                child: IconButton(
+                  tooltip: starred
+                      ? 'Remove ${tool.name} from favorites'
+                      : 'Add ${tool.name} to favorites',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 34,
+                    height: 34,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: onToggleFavorite,
+                  icon: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 130),
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: ScaleTransition(scale: animation, child: child),
+                    ),
+                    child: Icon(
+                      starred ? Icons.star_rounded : Icons.star_border_rounded,
+                      key: ValueKey(starred),
+                      color: starred ? accent : _drawingMuted,
+                      size: 17,
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),

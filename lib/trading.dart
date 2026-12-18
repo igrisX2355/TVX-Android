@@ -594,7 +594,7 @@ class TradingBook extends ChangeNotifier {
         (a) => a['status'] == 'pending',
       );
 
-  void schedule(
+  String schedule(
     Instrument m,
     String f,
     Candle b, {
@@ -626,8 +626,9 @@ class TradingBook extends ChangeNotifier {
     if (actions.where((a) => a['status'] == 'pending').length >= 100) {
       throw StateError('Limit this chart to 100 active orders and alerts.');
     }
+    final id = _id();
     actions.add(<String, dynamic>{
-      'id': _id(),
+      'id': id,
       'kind': kind,
       'side': side,
       'price': price,
@@ -637,6 +638,37 @@ class TradingBook extends ChangeNotifier {
       'above': price >= b.close,
       'entryBar': _range(b),
     });
+    notifyListeners();
+    return id;
+  }
+
+  void amendAlert(
+    Instrument m,
+    String f,
+    bool replay,
+    String id,
+    Candle b,
+    double price,
+  ) {
+    if (replay && reviewing) {
+      throw StateError('Return to the latest saved bar first.');
+    }
+    _validate('long', 1, price, null, null);
+    final s = _find(m, f, replay);
+    final action = s == null
+        ? null
+        : (s['priceActions'] as List? ?? const [])
+              .where((a) => a['id'] == id)
+              .firstOrNull;
+    if (action == null || action['kind'] != 'alert') {
+      throw StateError('Alert is no longer available.');
+    }
+    if (action['status'] != 'pending') {
+      throw StateError('Only pending alerts can be moved.');
+    }
+    action['price'] = _round(price);
+    action['above'] = price >= b.close;
+    action['entryBar'] = _range(b);
     notifyListeners();
   }
 
@@ -2033,7 +2065,7 @@ class _TicketState extends State<_Ticket> {
         book = widget.book;
     final size = double.tryParse(fields.first.text) ?? 0;
     final value = size * b.close;
-    double? level(int i, String side) {
+    double? level(int i, String side, [Candle? base]) {
       if (!attach) return null;
       if (fields[i].text.trim().isNotEmpty) {
         return double.tryParse(fields[i].text) ?? double.nan;
@@ -2041,16 +2073,21 @@ class _TicketState extends State<_Ticket> {
       final distance = distances[i];
       if (distance == null) return null;
       final sign = (side == 'long') == (i == 2) ? 1 : -1;
-      return b.close + sign * b.close * distance / 100;
+      final close = (base ?? b).close;
+      return close + sign * close * distance / 100;
     }
 
     void execute(String side, {RowData? position, double? closeSize}) {
       try {
         final latest = widget.current();
-        if (latest == null || shown == null || !_sameBar(latest, shown)) {
+        if (latest == null ||
+            !latest.close.isFinite ||
+            latest.close <= 0 ||
+            replay && (shown == null || !_sameBar(latest, shown))) {
           throw StateError('Chart price changed. Check the updated quote.');
         }
-        final stop = level(1, side), target = level(2, side);
+        final stop = level(1, side, latest), target = level(2, side, latest);
+        if (!replay) book.mark(m, f, latest, replay: false);
         if (position == null) {
           book.place(
             m,

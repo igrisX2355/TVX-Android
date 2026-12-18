@@ -202,6 +202,7 @@ class _DrawingSettingsState extends State<DrawingSettings> {
     String tooltip, {
     bool stroke = false,
   }) => PopupMenuButton<int>(
+    popUpAnimationStyle: TerminalMotion.popup(context),
     enabled: !locked,
     tooltip: tooltip,
     onSelected: changed,

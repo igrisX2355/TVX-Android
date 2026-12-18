@@ -92,7 +92,7 @@ extension _MobileHub on _TerminalState {
                     DecoratedBox(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(11),
-                        border: Border.all(color: const Color(0xff3e5377)),
+                        border: Border.all(color: TerminalColors.line),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(.5),
@@ -143,7 +143,7 @@ extension _MobileHub on _TerminalState {
                   primary: false,
                   pinned: true,
                   automaticallyImplyLeading: false,
-                  toolbarHeight: 74 + max(0.0, scaler.scale(20) - 20) * 1.3,
+                  toolbarHeight: 88 + max(0.0, scaler.scale(20) - 20) * 1.3,
                   backgroundColor: charcoal,
                   surfaceTintColor: Colors.transparent,
                   scrolledUnderElevation: 0,
@@ -171,13 +171,65 @@ extension _MobileHub on _TerminalState {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      const Text(
-                        'Analysis hub',
-                        style: TextStyle(
-                          color: ink,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0,
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Analysis Hub',
+                              style: TextStyle(
+                                color: ink,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: TerminalColors.field,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: live
+                                        ? const Color(0xff32b49a)
+                                        : TerminalColors.muted,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  live
+                                      ? 'Live'
+                                      : replay
+                                      ? 'Backtest'
+                                      : 'Setup',
+                                  style: const TextStyle(
+                                    color: TerminalColors.muted,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${p.m.symbol} · TVX · ${_chartFrame(p)}',
+                        style: const TextStyle(
+                          color: TerminalColors.muted,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w400,
                         ),
                       ),
                     ],

@@ -108,7 +108,7 @@ extension _ChartActions on _TerminalState {
         enabled
             ? () {
                 try {
-                  book.schedule(
+                  final id = book.schedule(
                     pane.m,
                     pane.frame,
                     visible(pane).last,
@@ -116,6 +116,18 @@ extension _ChartActions on _TerminalState {
                     kind: 'alert',
                     price: price,
                   );
+                  change(() {
+                    pane.hideDrawings = false;
+                    pane.replaceDrawings([
+                      ...pane.drawings,
+                      ChartDrawing(
+                        'hline',
+                        [ChartPoint(bar.time, price)],
+                        style: 'dotted',
+                        original: {'alert': true, 'alertId': id},
+                      ),
+                    ]);
+                  });
                   message(
                     'Alert added at $level. Monitored while the app is active.',
                   );
@@ -304,6 +316,12 @@ extension _ChartActions on _TerminalState {
           action['status'] == 'pending' && !book.reviewing
               ? () {
                   book.cancelAction(pane.m, pane.frame, replay, action['id']);
+                  change(
+                    () => pane.replaceDrawings([
+                      for (final d in pane.drawings)
+                        if (d.original?['alertId'] != action['id']) d,
+                    ]),
+                  );
                   message('Cancelled');
                 }
               : null,
@@ -400,6 +418,18 @@ extension _ChartActions on _TerminalState {
 
   List<_Action> _drawingActions(_Pane pane, ChartDrawing d) {
     final editable = !pane.locked && !d.locked;
+    final alertId = d.original?['alertId'];
+    bool cancelLinkedAlert() {
+      if (alertId is! String) return true;
+      try {
+        book.cancelAction(pane.m, pane.frame, replay, alertId);
+        return true;
+      } catch (e) {
+        message('$e');
+        return false;
+      }
+    }
+
     void update(void Function(List<ChartDrawing> next, int index) edit) {
       final index = pane.drawings.indexOf(d);
       if (index < 0 || !editable) return;
@@ -417,7 +447,7 @@ extension _ChartActions on _TerminalState {
       (
         'Clone drawing',
         Icons.copy_all,
-        !editable
+        !editable || alertId is String
             ? null
             : () {
                 final bars = visible(pane);
@@ -475,7 +505,12 @@ extension _ChartActions on _TerminalState {
       (
         'Remove selected drawing',
         Icons.delete_outline,
-        !editable ? null : () => update((next, i) => next.removeAt(i)),
+        !editable
+            ? null
+            : () {
+                if (!cancelLinkedAlert()) return;
+                update((next, i) => next.removeAt(i));
+              },
       ),
     ];
   }
