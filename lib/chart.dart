@@ -303,6 +303,8 @@ class PricePane extends StatefulWidget {
     this.snap45 = false,
     this.study,
     this.onQtAction,
+    this.events = const [],
+    this.onEventTap,
   });
   final bool isActive;
   final Instrument instrument;
@@ -333,10 +335,32 @@ class PricePane extends StatefulWidget {
   final bool autoScale, crosshair, magnet, grid, monochrome;
   final QtStudy? study;
   final ValueChanged<QtAction>? onQtAction;
+  final List<ChartEventMarker> events;
+  final ValueChanged<ChartEventMarker>? onEventTap;
   final String? drawingTool;
   final bool snap45;
   @override
   State<PricePane> createState() => _PricePaneState();
+}
+
+class ChartEventMarker {
+  const ChartEventMarker({
+    required this.id,
+    required this.time,
+    required this.title,
+    required this.currency,
+    required this.impact,
+    required this.timezone,
+    this.actual,
+    this.forecast,
+    this.previous,
+    this.comment,
+  });
+
+  final String id, title, currency, impact, timezone;
+  final int time;
+  final String? actual, forecast, previous;
+  final String? comment;
 }
 
 typedef _PanelGroup = ({String name, Map<String, List<double?>> plots});
@@ -749,6 +773,7 @@ class _PricePaneState extends State<PricePane>
         preview,
         placement,
         _labels,
+        widget.events,
       );
       void finish() {
         if (draft.isEmpty || tool == null) return;
@@ -951,6 +976,16 @@ class _PricePaneState extends State<PricePane>
                   },
             onTapUp: (e) {
               final p = e.localPosition;
+              if (!selecting && tool == null && widget.onEventTap != null) {
+                final marker = widget.events.where((event) {
+                  final x = painter.at(event.time);
+                  return x >= 0 && x <= w && (p - Offset(x, 13)).distance <= 13;
+                }).firstOrNull;
+                if (marker != null) {
+                  widget.onEventTap!(marker);
+                  return;
+                }
+              }
               if (selectedLevel != null) {
                 dismissInspection();
                 return;
@@ -1756,6 +1791,7 @@ class _Plot extends CustomPainter {
     this.preview,
     this.placement,
     this.labels,
+    this.events,
   ) : panelRanges = Map.of(pane.view.panelRanges),
       draftSnapshot = List.of(draft),
       seriesSnapshot = Map.of(pane.series),
@@ -1770,6 +1806,7 @@ class _Plot extends CustomPainter {
   final _ranges = <String, ({double low, double high})?>{};
 
   final _ChartLabels labels;
+  final List<ChartEventMarker> events;
   final PricePane pane;
   final _TimeScale time;
   int get first => time.first;
@@ -1941,6 +1978,25 @@ class _Plot extends CustomPainter {
         ..color = color,
     );
     canvas.drawColor(Colors.white, BlendMode.src);
+    for (final event in events) {
+      final x = at(event.time);
+      if (x < 4 || x > w - 4) continue;
+      final color = switch (event.impact) {
+        'High' => const Color(0xffef5350),
+        'Medium' => const Color(0xffffb74d),
+        'Low' => const Color(0xffffd54f),
+        _ => const Color(0xff90a4ae),
+      };
+      canvas.drawCircle(Offset(x, 13), 4, Paint()..color = color);
+      canvas.drawCircle(
+        Offset(x, 13),
+        4,
+        Paint()
+          ..color = Colors.white.withValues(alpha: .72)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = .8,
+      );
+    }
     void axisText(
       String label,
       double top, {
@@ -2766,6 +2822,7 @@ class _Plot extends CustomPainter {
       moving != old.moving ||
       preview != old.preview ||
       placement != old.placement ||
+      !listEquals(events, old.events) ||
       !listEquals(draftSnapshot, old.draftSnapshot) ||
       !mapEquals(areas, old.areas) ||
       !mapEquals(panelRanges, old.panelRanges) ||

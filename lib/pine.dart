@@ -774,12 +774,28 @@ class _PineEditorState extends State<_PineEditor> {
           icon: const Icon(Icons.close),
           onPressed: () => Navigator.pop(context),
         ),
-        title: Text(
-          _name ?? 'Pine',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Pine Editor', maxLines: 1),
+            Text(
+              [
+                _name ?? 'Untitled script',
+                if (widget.symbol != null) widget.symbol!,
+                if (widget.timeframe != null) widget.timeframe!,
+              ].join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: TerminalColors.muted,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ],
         ),
         titleSpacing: 0,
+        toolbarHeight: 62,
         actions: [
           TextButton(
             onPressed: _busy ? null : () => _check(apply: false),
@@ -889,7 +905,7 @@ class _PineEditorState extends State<_PineEditor> {
                         Padding(
                           padding: const EdgeInsets.only(top: 3),
                           child: Text(
-                            'Default 500 · choose 1–40,000 bars',
+                            'Bars used for calculations · choose 1–40,000',
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
@@ -925,6 +941,7 @@ class _PineEditorState extends State<_PineEditor> {
                       label: Text(action),
                     ),
                   PopupMenuButton<String>(
+                    popUpAnimationStyle: TerminalMotion.popup(context),
                     enabled: !_busy,
                     tooltip: 'More script actions',
                     icon: const Icon(Icons.more_horiz),

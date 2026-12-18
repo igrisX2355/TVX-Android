@@ -311,47 +311,49 @@ extension _MarketScreens on _TerminalState {
     final indices = items.where((m) => m.category == 'Indices');
     return [
       SliverPadding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-        sliver: SliverToBoxAdapter(
-          child: Row(
-            spacing: 8,
-            children: [
-              for (final (label, icon, action)
-                  in <(String, IconData, VoidCallback)>[
-                    ('Watchlists', Icons.bookmarks_outlined, () => go(0)),
-                    ('Charts', Icons.show_chart, () => go(1)),
-                    ('Backtests', Icons.query_stats, dashboard),
-                  ])
-                Expanded(
-                  child: _menuCard(
-                    action,
-                    SizedBox(
-                      height: 72,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(icon, size: 23, color: _ink),
-                          const SizedBox(height: 4),
-                          Flexible(
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                label,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: _ink,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+        sliver: SliverGrid(
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            mainAxisExtent: 54,
+            mainAxisSpacing: 6,
+            crossAxisSpacing: 6,
+          ),
+          delegate: SliverChildListDelegate([
+            for (final (label, icon, action)
+                in <(String, IconData, VoidCallback)>[
+                  ('Watchlists', Icons.bookmarks_outlined, () => go(0)),
+                  ('Charts', Icons.show_chart, () => go(1)),
+                  ('Backtests', Icons.query_stats, dashboard),
+                  (
+                    'Economic calendar',
+                    Icons.calendar_month_outlined,
+                    () => _openFullEconomicCalendar(),
+                  ),
+                ])
+              _menuCard(
+                action,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, size: 18, color: _ink),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _ink,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
-            ],
-          ),
+              ),
+          ]),
         ),
       ),
       SliverToBoxAdapter(
@@ -453,6 +455,31 @@ extension _MarketScreens on _TerminalState {
     ];
   }
 
+  void _openFullEconomicCalendar({
+    DateTime? initialDate,
+    String? highlightEventId,
+  }) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => EconomicCalendarScreen(
+          currencies: Set.of(_economicCalendarCurrencies),
+          initialDate: initialDate,
+          highlightEventId: highlightEventId,
+          onCurrenciesChanged: (currencies) {
+            if (!mounted) return;
+            final selected = validCalendarCurrencies(currencies);
+            change(() {
+              _economicCalendarCurrencies = selected;
+              records['tv_economic_calendar_currencies_v1'] =
+                  (selected.toList()..sort()).join(',');
+            });
+            _loadEconomicCalendarEvents();
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _menuCard(VoidCallback action, Widget child) => Material(
     color: _tile,
     shape: RoundedRectangleBorder(
@@ -481,6 +508,20 @@ extension _MarketScreens on _TerminalState {
               icon: const Icon(Icons.settings_outlined, color: _ink),
             ),
           ],
+        ),
+        const SizedBox(height: 8),
+        _menuCard(
+          () => _openExternalLink(_telegramChannelUrl),
+          const ListTile(
+            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            leading: Icon(Icons.send_rounded, color: _ink),
+            title: Text('TVX Telegram channel', style: TextStyle(color: _ink)),
+            subtitle: Text(
+              'Join for updates, releases and market news',
+              style: TextStyle(color: Colors.white54),
+            ),
+            trailing: Icon(Icons.open_in_new, color: Colors.white54),
+          ),
         ),
         const SizedBox(height: 8),
         _menuCard(

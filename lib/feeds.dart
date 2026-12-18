@@ -9,8 +9,10 @@ const _binanceIntervals = <String, String>{
   '1m': '1m',
   '5m': '5m',
   '15m': '15m',
+  '30m': '30m',
   '1h': '1h',
   '4h': '4h',
+  '2h': '2h',
   '1D': '1d',
   '1W': '1w',
   '1M': '1M',
@@ -19,10 +21,12 @@ const _binanceIntervals = <String, String>{
 const _resultBars = 300;
 
 typedef BinanceSocket = Stream<String> Function(Uri uri);
+typedef BinanceSeed = Future<List<Candle>> Function(String channel);
 
 Stream<String> connectBinance(Uri uri) async* {
-  final socket = await WebSocket.connect(uri.toString())
-      .timeout(const Duration(seconds: 12));
+  final socket = await WebSocket.connect(
+    uri.toString(),
+  ).timeout(const Duration(seconds: 12));
   socket.pingInterval = const Duration(seconds: 20);
   try {
     yield* socket.where((e) => e is String).cast<String>();
@@ -31,12 +35,21 @@ Stream<String> connectBinance(Uri uri) async* {
   }
 }
 
-String binanceChannel(Instrument m, String frame) =>
-    '${m.id.toLowerCase()}@kline_${_binanceIntervals[frame]}';
+String binanceChannel(Instrument m, String frame) {
+  if (frame != '45m' && !_binanceIntervals.containsKey(frame)) {
+    throw ArgumentError.value(frame, 'frame');
+  }
+  return '${m.id.toLowerCase()}@kline_${_binanceIntervals[frame] ?? frame}';
+}
+
+String _binanceWireChannel(String channel) => channel.endsWith('@kline_45m')
+    ? channel.replaceFirst('@kline_45m', '@kline_15m')
+    : channel;
 
 class BinanceLive {
-  BinanceLive(this.connect, this.update, this.catchUp, {this.trade});
+  BinanceLive(this.connect, this.update, this.catchUp, {this.trade, this.seed});
   final void Function(String, int, double)? trade;
+  final BinanceSeed? seed;
   final _lastTrades = <String, (int, int)>{};
   final BinanceSocket connect;
   final void Function(String, Candle) update;
@@ -46,6 +59,7 @@ class BinanceLive {
   String _channels = '';
   int _generation = 0, _delay = 1;
   final _latest = <String, (int, Candle, bool)>{};
+  final _sourceBars = <String, Map<int, Candle>>{};
 
   void subscribe(Set<String> names) {
     final channels = (names.toList()..sort()).join('/');
@@ -54,29 +68,54 @@ class BinanceLive {
     _socket?.cancel();
     _retry?.cancel();
     _latest.clear();
+    _sourceBars.clear();
     _lastTrades.clear();
     _channels = channels;
     _delay = 1;
-    if (names.isNotEmpty) _listen(names);
+    if (names.isNotEmpty) unawaited(_listen(names));
   }
 
-  void _listen(Set<String> names) {
+  Future<void> _listen(Set<String> names) async {
     final generation = ++_generation;
     void retry() {
       if (generation != _generation) return;
       _generation++;
       _retry = Timer(Duration(seconds: _delay), () {
-        _listen(names);
+        unawaited(_listen(names));
         catchUp();
       });
       if (_delay < 30) _delay *= 2;
     }
 
+    for (final target in names.where((n) => n.endsWith('@kline_45m'))) {
+      try {
+        final bars = await seed?.call(target) ?? const <Candle>[];
+        if (generation != _generation) return;
+        final components = _sourceBars.putIfAbsent(
+          target,
+          () => <int, Candle>{},
+        );
+        final latest = bars.lastOrNull;
+        if (latest != null) {
+          final bucket = dukaBucket(latest.time, '45m');
+          components.clear();
+          for (final bar in bars) {
+            if (dukaBucket(bar.time, '45m') == bucket) {
+              components[bar.time] = bar;
+            }
+          }
+        }
+      } catch (_) {
+        // Live updates still work if the best-effort 45m seed is unavailable.
+      }
+    }
+    if (generation != _generation) return;
+    final wireNames = {for (final name in names) _binanceWireChannel(name)};
     final uri = Uri(
       scheme: 'wss',
       host: 'data-stream.binance.vision',
       path: '/stream',
-      queryParameters: {'streams': _channels},
+      queryParameters: {'streams': wireNames.join('/')},
     );
     _socket = connect(uri)
         .timeout(const Duration(seconds: 45))
@@ -101,7 +140,7 @@ class BinanceLive {
               },
             }) {
               final price = _number(p), last = _lastTrades[pair];
-              if (!names.contains(channel) ||
+              if (!wireNames.contains(channel) ||
                   channel != '${pair.toLowerCase()}@trade' ||
                   time <= 0 ||
                   id < 0 ||
@@ -135,7 +174,7 @@ class BinanceLive {
                 },
               },
             }) {
-              if (!names.contains(channel) ||
+              if (!wireNames.contains(channel) ||
                   pair != symbol ||
                   channel != '${pair.toLowerCase()}@kline_$interval') {
                 return;
@@ -160,16 +199,6 @@ class BinanceLive {
                 return;
               }
               final bar = Candle(ms ~/ 1000, open, high, low, close, volume);
-              final last = _latest[channel];
-              if (last != null &&
-                  (event < last.$1 ||
-                      bar.time < last.$2.time ||
-                      (bar.time == last.$2.time &&
-                          (last.$3 || volume < last.$2.volume)))) {
-                return;
-              }
-              _delay = 1;
-              _latest[channel] = (event, bar, closed);
               final latest = _lastTrades[pair];
               final lastId = (payload as Map)['data']['k']['L'];
               if (!closed &&
@@ -177,7 +206,36 @@ class BinanceLive {
                   (lastId is int ? lastId < latest.$1 : event < latest.$2)) {
                 return;
               }
-              update(channel, bar);
+              for (final target in names.where(
+                (name) => _binanceWireChannel(name) == channel,
+              )) {
+                var projected = bar;
+                var targetClosed = closed;
+                if (target.endsWith('@kline_45m')) {
+                  final components = _sourceBars.putIfAbsent(
+                    target,
+                    () => <int, Candle>{},
+                  );
+                  components[bar.time] = bar;
+                  final targetTime = dukaBucket(bar.time, '45m');
+                  components.removeWhere((time, _) => time < targetTime);
+                  projected =
+                      aggregateCandles(components.values, '45m').lastOrNull ??
+                      bar;
+                  targetClosed = closed && bar.time + 900 == targetTime + 2700;
+                }
+                final last = _latest[target];
+                if (last != null &&
+                    (event < last.$1 ||
+                        projected.time < last.$2.time ||
+                        (projected.time == last.$2.time &&
+                            (last.$3 || projected.volume < last.$2.volume)))) {
+                  continue;
+                }
+                _delay = 1;
+                _latest[target] = (event, projected, targetClosed);
+                update(target, projected);
+              }
             }
           },
           onDone: retry,
@@ -185,6 +243,25 @@ class BinanceLive {
           cancelOnError: true,
         );
   }
+}
+
+List<Candle> aggregateCandles(Iterable<Candle> source, String frame) {
+  final out = <int, Candle>{};
+  for (final bar in source) {
+    final time = dukaBucket(bar.time, frame);
+    final old = out[time];
+    out[time] = old == null
+        ? Candle(time, bar.open, bar.high, bar.low, bar.close, bar.volume)
+        : Candle(
+            time,
+            old.open,
+            old.high > bar.high ? old.high : bar.high,
+            old.low < bar.low ? old.low : bar.low,
+            bar.close,
+            old.volume + bar.volume,
+          );
+  }
+  return out.values.toList()..sort((a, b) => a.time.compareTo(b.time));
 }
 
 // Binance volume is cumulative. A delayed REST page must not undo a newer tick.
@@ -208,7 +285,19 @@ List<String> timeframesFor(Instrument instrument) {
   }
 }
 
-const _standardTimeframes = ['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M'];
+const _standardTimeframes = [
+  '1m',
+  '5m',
+  '15m',
+  '30m',
+  '45m',
+  '1h',
+  '2h',
+  '4h',
+  '1D',
+  '1W',
+  '1M',
+];
 
 Future<List<Candle>> fetchHistory(
   Instrument instrument,
@@ -228,10 +317,12 @@ Future<List<Candle>> fetchHistory(
   if (!Instrument.validTicker(instrument.provider, instrument.id)) {
     throw ArgumentError.value(instrument.id, 'instrument.id');
   }
+  final sourceFrame = timeframe == '45m' ? '15m' : timeframe;
   final bars = await _fetchBinance(
     instrument,
-    _binanceIntervals[timeframe]!,
+    _binanceIntervals[sourceFrame]!,
     before,
+    limit: timeframe == '45m' ? _resultBars * 3 : _resultBars,
   );
   // Apply the cutoff to source hours before computing four-hour OHLCV.
   final unique = <int, Candle>{};
@@ -240,7 +331,9 @@ Future<List<Candle>> fetchHistory(
   }
   final ordered = unique.values.toList()
     ..sort((a, b) => a.time.compareTo(b.time));
-  final result = ordered;
+  final result = timeframe == '45m'
+      ? aggregateCandles(ordered, timeframe)
+      : ordered;
   return result.length <= _resultBars
       ? result
       : result.sublist(result.length - _resultBars);
@@ -249,12 +342,13 @@ Future<List<Candle>> fetchHistory(
 Future<List<Candle>> _fetchBinance(
   Instrument instrument,
   String interval,
-  int? before,
-) async {
+  int? before, {
+  int limit = _resultBars,
+}) async {
   final query = <String, String>{
     'symbol': instrument.id,
     'interval': interval,
-    'limit': '$_resultBars',
+    'limit': '$limit',
     if (before != null) 'endTime': '${before * 1000 - 1}',
   };
   Object? payload;

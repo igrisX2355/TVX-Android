@@ -15,12 +15,28 @@ abstract final class TerminalMotion {
   static const fast = Duration(milliseconds: 120);
   static const standard = Duration(milliseconds: 200);
   static const exit = Duration(milliseconds: 160);
+  static const Curve enterCurve = Curves.easeOutCubic;
+  static const Curve exitCurve = Curves.easeInCubic;
   static Duration duration(BuildContext context, [Duration value = standard]) =>
       MediaQuery.disableAnimationsOf(context) ? Duration.zero : value;
   static AnimationStyle sheet(BuildContext context) =>
       MediaQuery.disableAnimationsOf(context)
       ? AnimationStyle.noAnimation
-      : const AnimationStyle(duration: standard, reverseDuration: exit);
+      : const AnimationStyle(
+          duration: standard,
+          reverseDuration: exit,
+          curve: enterCurve,
+          reverseCurve: exitCurve,
+        );
+  static AnimationStyle popup(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(
+          duration: Duration(milliseconds: 180),
+          reverseDuration: Duration(milliseconds: 140),
+          curve: enterCurve,
+          reverseCurve: exitCurve,
+        );
 }
 
 ThemeData terminalTheme() {

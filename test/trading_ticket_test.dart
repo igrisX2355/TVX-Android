@@ -58,6 +58,27 @@ void main() {
     expect(position['takeProfitPrice'], 103);
   });
 
+  test('pending alerts can move and cancel with the linked chart level', () {
+    final id = book.schedule(
+      gold,
+      '1m',
+      first,
+      replay: false,
+      kind: 'alert',
+      price: 105,
+    );
+    expect(book.priceActions(gold, '1m', false).single['price'], 105);
+
+    book.amendAlert(gold, '1m', false, id, second, 95);
+    final moved = book.priceActions(gold, '1m', false).single;
+    expect(moved['price'], 95);
+    expect(moved['above'], isFalse);
+    expect(moved['entryBar'], isNotNull);
+
+    book.cancelAction(gold, '1m', false, id);
+    expect(moved['status'], 'cancelled');
+  });
+
   testWidgets('size and separate distances drive both previews and the sale', (
     t,
   ) async {
@@ -118,9 +139,7 @@ void main() {
     expect(p['takeProfitPrice'], 115);
   });
 
-  testWidgets('a changed wick or lost quote before paint rejects the tap', (
-    t,
-  ) async {
+  testWidgets('a live quote update before tap is used immediately', (t) async {
     await open(t);
     latest = second;
     updates.value++;
@@ -130,8 +149,11 @@ void main() {
     updates.value++;
     await t.tap(find.text('Buy'));
     await t.pumpAndSettle();
-    expect(book.paper, isEmpty);
-    expect(find.textContaining('Chart price changed'), findsOneWidget);
+    expect(book.positions(gold, '1m', false).single['entryPrice'], 105);
+  });
+
+  testWidgets('a missing live quote still blocks paper orders', (t) async {
+    await open(t);
     latest = null;
     await t.tap(find.text('Sell'));
     await t.pumpAndSettle();

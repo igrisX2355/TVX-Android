@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'markets.dart';
+import 'terminal_ui.dart';
 
 enum QtCycle { yearly, monthly, weekly, daily, session, micro }
 
@@ -638,6 +639,7 @@ class QtPaneTitle extends StatelessWidget {
           SizedBox(
             width: min(36.0, box.maxWidth),
             child: PopupMenuButton<QtAction>(
+              popUpAnimationStyle: TerminalMotion.popup(context),
               tooltip: 'Quarter pane actions',
               padding: EdgeInsets.zero,
               icon: const Icon(Icons.more_horiz, color: Colors.black, size: 20),

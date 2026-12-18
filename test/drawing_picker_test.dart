@@ -28,11 +28,33 @@ Future<void> openPicker(WidgetTester t) async {
     ),
   );
   await t.pumpAndSettle();
+  if (find.text('Okay').evaluate().isNotEmpty) {
+    await tap(t, find.text('Okay'));
+  }
   await tap(t, find.text('SPX500').first);
   await tap(t, find.byTooltip('Drawing tools'));
 }
 
 void main() {
+  testWidgets('drawing tool stars remain in the picker and toolbar popup', (
+    t,
+  ) async {
+    await openPicker(t);
+    await tap(t, find.byTooltip('Add Trendline to favorites'));
+    expect(find.text('Trendline'), findsOneWidget);
+    expect(find.byTooltip('Remove Trendline from favorites'), findsOneWidget);
+    await tap(t, find.byTooltip('Close drawing tools'));
+    await tap(t, find.byKey(const ValueKey('starred-items-menu')));
+    expect(find.text('DRAWING TOOLS'), findsOneWidget);
+    await tap(t, find.text('Trendline').last);
+    expect(
+      t.widget<PricePane>(find.byType(PricePane)).drawingTool,
+      'trendline',
+    );
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Trend tools fit 17 cards in three columns and select a fork', (
     t,
   ) async {
