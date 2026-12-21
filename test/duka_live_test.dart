@@ -17,6 +17,7 @@ void main() {
         TvxApp(
           instruments,
           initial: const {
+            'telegramPromptShown': true,
             'watch': ['Dukascopy:xauusd'],
           },
           history: (m, f, {int? before}) async => [

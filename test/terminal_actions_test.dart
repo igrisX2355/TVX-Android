@@ -35,6 +35,7 @@ void main() {
       TvxApp(
         markets,
         initial: {
+          'telegramPromptShown': true,
           'watch': ['Dukascopy:xauusd'],
           'layout': 'Single',
           'active': 0,

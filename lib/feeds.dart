@@ -285,6 +285,10 @@ List<String> timeframesFor(Instrument instrument) {
   }
 }
 
+/// Keep custom intervals gated until live transport and persistence support them.
+bool providerSupportsTimeframe(Instrument instrument, String timeframe) =>
+    timeframesFor(instrument).contains(timeframe);
+
 const _standardTimeframes = [
   '1m',
   '5m',
@@ -304,7 +308,7 @@ Future<List<Candle>> fetchHistory(
   String timeframe, {
   int? before,
 }) async {
-  if (!timeframesFor(instrument).contains(timeframe)) {
+  if (!providerSupportsTimeframe(instrument, timeframe)) {
     throw ArgumentError.value(timeframe, 'timeframe');
   }
   if (instrument.id.trim().isEmpty) {

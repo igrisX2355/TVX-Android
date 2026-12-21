@@ -3,6 +3,20 @@ part of 'main.dart';
 const _drawingCard = surface;
 const _drawingInk = TerminalColors.ink;
 const _drawingMuted = muted;
+const _favoritesGroup = 'Favorites';
+const _forecastMeasurementGroup = 'Forecast & Measurement';
+
+const _pickerGroups = <String>[
+  'Tools',
+  'Trend tools',
+  'Gann and Fibonacci',
+  'Patterns',
+  _forecastMeasurementGroup,
+  'Volume',
+  'Shapes',
+  'Brushes',
+  'Annotations',
+];
 
 class _DrawingPicker extends StatefulWidget {
   const _DrawingPicker(
@@ -31,9 +45,15 @@ class _DrawingPickerState extends State<_DrawingPicker> {
   void initState() {
     super.initState();
     starred = Set.of(widget.starred);
-    if (widget.initialGroup != null &&
-        drawingToolCatalog.any((tool) => tool.group == widget.initialGroup)) {
-      group = widget.initialGroup!;
+    final initialGroup = widget.initialGroup;
+    if (initialGroup == _favoritesGroup && starred.isNotEmpty) {
+      group = _favoritesGroup;
+    } else if (initialGroup == 'Forecasting' ||
+        initialGroup == 'Measurement' ||
+        initialGroup == _forecastMeasurementGroup) {
+      group = _forecastMeasurementGroup;
+    } else if (initialGroup != null && _pickerGroups.contains(initialGroup)) {
+      group = initialGroup;
     }
   }
 
@@ -49,11 +69,19 @@ class _DrawingPickerState extends State<_DrawingPicker> {
     final query = search.text.trim().toLowerCase();
     final tools = drawingToolCatalog.where((tool) {
       if (query.isEmpty) {
+        if (group == _favoritesGroup) {
+          return starred.contains(tool.id);
+        }
+        if (group == _forecastMeasurementGroup) {
+          return tool.group == 'Forecasting' || tool.group == 'Measurement';
+        }
         return tool.group == group ||
             group == 'Tools' && tool.group == 'Measurement';
       }
       return tool.name.toLowerCase().contains(query) ||
           tool.group.toLowerCase().contains(query) ||
+          _forecastMeasurementGroup.toLowerCase().contains(query) &&
+              (tool.group == 'Forecasting' || tool.group == 'Measurement') ||
           (tool.id == 'pitchfork' && 'andrews pitchfork'.contains(query));
     }).toList();
     final height =
@@ -133,8 +161,56 @@ class _DrawingPickerState extends State<_DrawingPicker> {
               padding: const EdgeInsets.fromLTRB(4, 8, 4, 10),
               child: Row(
                 children: [
-                  for (final name
-                      in drawingToolCatalog.map((t) => t.group).toSet())
+                  if (starred.isNotEmpty)
+                    Builder(
+                      builder: (tab) {
+                        final selected =
+                            query.isEmpty && group == _favoritesGroup;
+                        return Semantics(
+                          selected: selected,
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 34),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              foregroundColor: selected
+                                  ? _drawingInk
+                                  : _drawingMuted,
+                              backgroundColor: selected ? _drawingCard : null,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                            ),
+                            onPressed: () {
+                              FocusScope.of(context).unfocus();
+                              setState(() {
+                                group = _favoritesGroup;
+                                search.clear();
+                              });
+                              Scrollable.ensureVisible(
+                                tab,
+                                alignment: .5,
+                                duration: TerminalMotion.duration(
+                                  context,
+                                  TerminalMotion.exit,
+                                ),
+                              );
+                            },
+                            child: const Text(
+                              _favoritesGroup,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  for (final name in _pickerGroups)
                     Builder(
                       builder: (tab) {
                         final selected = query.isEmpty && group == name;
@@ -255,7 +331,6 @@ class _DrawingPickerState extends State<_DrawingPicker> {
                                           action();
                                           if (p.locked || p.hideDrawings) {
                                             p.drawing = false;
-                                            p.selectedDrawing = null;
                                           }
                                         });
                                         setState(() {});
@@ -297,6 +372,10 @@ class _DrawingPickerState extends State<_DrawingPicker> {
                                       setState(() {
                                         if (!starred.add(tool.id)) {
                                           starred.remove(tool.id);
+                                        }
+                                        if (group == _favoritesGroup &&
+                                            starred.isEmpty) {
+                                          group = 'Trend tools';
                                         }
                                       });
                                       widget.onToggleFavorite(tool.id);
@@ -558,6 +637,17 @@ class _DrawingGlyphPainter extends CustomPainter {
           line(3, 24, 26, y);
         }
         node(3, 24);
+      case 'fib_channel':
+        line(3, 20, 25, 7);
+        line(3, 25, 25, 12);
+        line(3, 15, 25, 2);
+        node(3, 20);
+      case 'fib_time_zone':
+        for (final x in [4.0, 10.0, 16.0, 22.0]) line(x, 3, x, 25);
+        node(4, 14);
+      case 'gann_fan':
+        for (final y in [3.0, 8.0, 14.0, 20.0, 25.0]) line(4, 24, 25, y);
+        node(4, 24);
       case 'circle':
       case 'fib_circle':
         canvas.drawCircle(const Offset(14, 14), 11, pen);
@@ -566,9 +656,10 @@ class _DrawingGlyphPainter extends CustomPainter {
           canvas.drawCircle(const Offset(14, 14), 3, pen);
         }
       case 'gann_box':
+      case 'gann_square':
       case 'rect':
         box(3, 4, 22, 20);
-        if (id == 'gann_box') {
+        if (id == 'gann_box' || id == 'gann_square') {
           line(3, 4, 25, 24);
           line(3, 24, 25, 4);
           line(14, 4, 14, 24);
@@ -586,6 +677,82 @@ class _DrawingGlyphPainter extends CustomPainter {
         node(3, 23);
         node(14, 4);
         node(25, 23);
+      case 'triangle_pattern':
+        segment(3, 5, 25, 19);
+        segment(3, 23, 25, 9);
+      case 'cypher':
+        stroke(const [
+          Offset(2, 19),
+          Offset(8, 5),
+          Offset(14, 21),
+          Offset(20, 8),
+          Offset(26, 24),
+        ]);
+        for (final point in const [
+          Offset(2, 19),
+          Offset(8, 5),
+          Offset(14, 21),
+          Offset(20, 8),
+          Offset(26, 24),
+        ]) {
+          node(point.dx, point.dy);
+        }
+      case 'three_drives':
+        stroke(const [
+          Offset(2, 22),
+          Offset(7, 6),
+          Offset(11, 20),
+          Offset(16, 4),
+          Offset(20, 18),
+          Offset(25, 3),
+          Offset(27, 23),
+        ]);
+        for (final point in const [
+          Offset(2, 22),
+          Offset(7, 6),
+          Offset(11, 20),
+          Offset(16, 4),
+          Offset(20, 18),
+          Offset(25, 3),
+          Offset(27, 23),
+        ]) {
+          node(point.dx, point.dy);
+        }
+      case 'forecast':
+        segment(4, 21, 24, 7);
+        line(4, 21, 24, 21);
+      case 'bars_pattern':
+        box(3, 7, 9, 15);
+        box(16, 7, 9, 15);
+        line(12, 14, 16, 14);
+        line(14, 12, 16, 14);
+        line(14, 16, 16, 14);
+      case 'ghost_feed':
+        stroke(const [
+          Offset(3, 22),
+          Offset(9, 8),
+          Offset(15, 18),
+          Offset(21, 5),
+          Offset(26, 12),
+        ]);
+        pen.color = ink.withValues(alpha: .45);
+        line(15, 18, 26, 25);
+      case 'projection':
+        box(3, 8, 10, 12);
+        box(15, 4, 10, 12);
+        line(13, 8, 15, 4);
+        line(13, 20, 15, 16);
+      case 'sector':
+        canvas.drawArc(
+          const Rect.fromLTRB(4, 4, 26, 26),
+          -pi / 2,
+          pi * .72,
+          false,
+          pen,
+        );
+        line(15, 15, 15, 4);
+        line(15, 15, 25, 11);
+        node(15, 15);
       case 'long_position':
       case 'short_position':
         box(3, 3, 22, 22);

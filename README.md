@@ -41,5 +41,9 @@ TVX includes its own instrument catalogue and supports Binance spot pairs. TVX m
 
 See [BUILDING.md](BUILDING.md) for Android setup and build instructions.
 
+## TVX cloud account (in progress)
+
+Guest mode remains the default. The optional account screen is under Menu and provides account creation/login, an on-demand Telegram bot link code, and a manual upload/check-cloud flow. Cloud snapshots include serialized user drawings, chart-scoped active indicator settings, and named Pine scripts; paper ledgers and replay sessions are excluded. Sync is currently manual and upload is deliberately blocked when a cloud revision already exists: merge and validated import are not implemented yet, so this avoids overwriting another device's work. The bearer token is memory-only and is cleared when the app process ends.
+
 <p align="center"><strong>Manifested By Your Buddy 🤪</strong></p>
 <p align="center"><a href="https://t.me/ecoute_prj">Join the TVX Telegram channel 📣</a></p>

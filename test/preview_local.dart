@@ -41,6 +41,7 @@ void main() {
     await t.pumpWidget(
       TvxApp(
         markets!,
+        initial: {'telegramPromptShown': true},
         history: (m, f, {int? before}) async {
           final r = Random(42);
           var v = 5200.0;

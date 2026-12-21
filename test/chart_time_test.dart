@@ -26,6 +26,23 @@ void main() {
         chartMidnight(2026, 7, 15, 'America/New_York'),
         DateTime.utc(2026, 7, 15, 4).millisecondsSinceEpoch ~/ 1000,
       );
+      final monday =
+          DateTime.utc(2026, 12, 21, 14, 5).millisecondsSinceEpoch ~/ 1000;
+      expect(chartWeekdayLabel(monday, 'UTC'), 'Mon');
+      expect(chartCrosshairLabel(monday, 'UTC'), 'Mon 2026-12-21  14:05');
+      expect(
+        chartCrosshairLabel(monday, 'UTC', includeSeconds: true),
+        'Mon 2026-12-21  14:05:00',
+      );
+      final nextDay = monday + 86400;
+      expect(chartDayBoundary(monday, nextDay, 'UTC'), isTrue);
+      expect(chartDayBoundary(monday, monday + 3600, 'UTC'), isFalse);
+      final kolkataBoundary =
+          DateTime.utc(2026, 12, 20, 18, 29, 30).millisecondsSinceEpoch ~/ 1000;
+      expect(
+        chartDayBoundary(kolkataBoundary, kolkataBoundary + 60, 'Asia/Kolkata'),
+        isTrue,
+      );
     },
   );
 }

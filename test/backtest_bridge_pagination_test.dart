@@ -13,13 +13,19 @@ PricePane _pane(WidgetTester t) => t.widget<PricePane>(find.byType(PricePane));
 Future<void> _frame(WidgetTester t, String frame) async {
   await t.tap(find.byTooltip('Timeframe'));
   await t.pumpAndSettle();
-  // ListView builds distant timeframe rows lazily. Scroll its viewport until
-  // the requested tile exists instead of asking ensureVisible for an element
-  // that has not been built yet.
-  final option = find.descendant(
-    of: find.byType(ListTile),
-    matching: find.text(frame),
-  );
+  // TimeframePicker uses lazily built grid chips, not ListTile rows. Find the
+  // visible label directly and scroll the sheet until its chip is built.
+  final option = find.text(frame);
+  final group = frame.endsWith('M')
+      ? 'Days+'
+      : switch (frame.substring(frame.length - 1).toLowerCase()) {
+          's' => 'Seconds',
+          'm' => 'Minutes',
+          'h' => 'Hours',
+          _ => 'Days+',
+        };
+  await t.tap(find.text(group));
+  await t.pumpAndSettle();
   final scrollable = find
       .descendant(
         of: find.byType(BottomSheet).last,
@@ -86,6 +92,7 @@ void main() {
         'layout': 'Single',
         'active': 0,
         'records': <String, String>{},
+        'telegramPromptShown': true,
         'panes': [
           {'key': market.key, 'frame': '1h'},
         ],

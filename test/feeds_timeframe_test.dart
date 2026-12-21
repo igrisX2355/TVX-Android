@@ -22,6 +22,18 @@ void main() {
     expect(timeframesFor(binance), containsAll(['30m', '45m', '2h']));
   });
 
+  test(
+    'history rejects custom intervals until live transport supports them',
+    () async {
+      for (final market in [duka, binance]) {
+        expect(providerSupportsTimeframe(market, '45m'), isTrue);
+        expect(providerSupportsTimeframe(market, '7m'), isFalse);
+        await expectLater(fetchHistory(market, '7m'), throwsArgumentError);
+      }
+      expect(() => binanceChannel(binance, '7m'), throwsArgumentError);
+    },
+  );
+
   test('Binance uses a distinct logical 45m channel', () {
     expect(binanceChannel(binance, '30m'), 'btcusdt@kline_30m');
     expect(binanceChannel(binance, '45m'), 'btcusdt@kline_45m');

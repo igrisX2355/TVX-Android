@@ -2,27 +2,17 @@ import 'dart:math' as math;
 import 'dukascopy.dart' show dukaBucket;
 import 'markets.dart';
 import 'trading.dart' show barEnd;
+import 'timeframe.dart';
 
 int replayFrameSeconds(String frame) {
-  if (frame == '1M') return 2678400;
-  return int.parse(frame.substring(0, frame.length - 1)) *
-      const {
-        's': 1,
-        'm': 60,
-        'h': 3600,
-        'D': 86400,
-        'W': 604800,
-      }[frame[frame.length - 1]]!;
+  final spec = parseTimeframe(frame);
+  if (spec == null) throw ArgumentError.value(frame, 'frame');
+  return spec.replaySeconds;
 }
 
 /// Aggregation is safe only when a display bucket never splits an execution bar.
 bool canAggregateReplay(String execution, String display) {
-  if (execution == display) return true;
-  if (execution == '1M') return false;
-  final source = replayFrameSeconds(execution);
-  if (display == '1M') return source <= 86400 && 86400 % source == 0;
-  final target = replayFrameSeconds(display);
-  return target >= source && target % source == 0;
+  return canAggregateTimeframes(execution, display);
 }
 
 /// Only the supplied execution prefix contributes. The current display bucket

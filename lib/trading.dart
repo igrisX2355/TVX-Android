@@ -5,6 +5,7 @@ import 'package:cryptography/dart.dart' show DartSha256;
 import 'package:flutter/material.dart';
 import 'browse.dart';
 import 'markets.dart';
+import 'timeframe.dart';
 import 'storage.dart';
 
 typedef RowData = Map<String, dynamic>;
@@ -121,21 +122,7 @@ String _utc(num seconds) => DateTime.fromMillisecondsSinceEpoch(
 String _id() =>
     '${DateTime.now().microsecondsSinceEpoch}-${math.Random.secure().nextInt(1 << 30)}';
 String providerId(Instrument m) => m.provider.toLowerCase().replaceAll(' ', '');
-int barEnd(Candle b, String f) {
-  if (f == '1M') {
-    final d = DateTime.fromMillisecondsSinceEpoch(b.time * 1000, isUtc: true);
-    return DateTime.utc(d.year, d.month + 1).millisecondsSinceEpoch ~/ 1000;
-  }
-  return b.time +
-      int.parse(f.substring(0, f.length - 1)) *
-          const {
-            's': 1,
-            'm': 60,
-            'h': 3600,
-            'D': 86400,
-            'W': 604800,
-          }[f[f.length - 1]]!;
-}
+int barEnd(Candle b, String f) => timeframeEnd(b.time, f);
 
 RowData _range(Candle b) => {'time': b.time, 'high': b.high, 'low': b.low};
 RowData _bar(Candle b) => {

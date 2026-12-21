@@ -11,6 +11,7 @@ plugins {
 
 // dart_duckdb 1.4.2's built-in task requests a nonexistent 1.4.1 release.
 val nativeDbs = layout.buildDirectory.dir("duckdb")
+val duckDbCache = layout.buildDirectory.dir("duckdb-cache")
 val prepareDuckDb by tasks.registering {
     outputs.dir(nativeDbs)
     val checksums = mapOf(
@@ -20,8 +21,9 @@ val prepareDuckDb by tasks.registering {
     doLast {
         checksums.forEach { (abi, expected) ->
             val name = "libduckdb-android_$abi.zip"
-            val archive = temporaryDir.resolve(name)
+            val archive = duckDbCache.get().file(name).asFile
             val url = URI("https://github.com/TigerEyeLabs/duckdb-dart/releases/download/v1.4.2/$name").toURL()
+            archive.parentFile.mkdirs()
             if (!archive.isFile) {
                 url.openStream().use { input -> archive.outputStream().use { input.copyTo(it) } }
             }
@@ -67,7 +69,7 @@ val prepareNodeBridge by tasks.registering {
     val source = file("src/main/cpp/node_bridge.c")
     val output = layout.buildDirectory.dir("nodebridge/arm64-v8a")
     inputs.file(source)
-    inputs.property("bridgeLinkMode", "android-api-26-dynamic-libc-v2")
+    inputs.property("bridgeLinkMode", "android-api-26-dynamic-libc-16kb-v3")
     inputs.property("androidNdkVersion", androidNdkVersion)
     outputs.dir(output)
     doLast {
@@ -88,6 +90,7 @@ val prepareNodeBridge by tasks.registering {
             "--target=aarch64-linux-android26", "--sysroot=${sysroot.absolutePath}",
             "-resource-dir=${ndkPrebuilt.resolve("lib/clang/21").absolutePath}",
             "-std=c11", "-fPIC", "-shared", "-nostdlib", "-O2", source.absolutePath,
+            "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384",
             "-L${apiLibs.absolutePath}", "-Wl,-soname,libnodebridge.so",
             "-llog", "-ldl", "-lc", "-o", bridge.absolutePath
         ))

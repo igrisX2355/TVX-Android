@@ -1,7 +1,7 @@
 name: tvx_pro
 description: TVX PRO mobile charting and manual backtesting
 publish_to: 'none'
-version: 0.6.2+10
+version: 0.6.6+14
 
 environment:
   sdk: ^3.9.2

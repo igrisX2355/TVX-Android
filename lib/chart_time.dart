@@ -52,6 +52,36 @@ DateTime chartDate(int stamp, String timezone) {
   return tz.TZDateTime.from(utc, tz.getLocation(validChartTimezone(timezone)));
 }
 
+String chartWeekdayLabel(int stamp, String timezone) => const [
+  'Mon',
+  'Tue',
+  'Wed',
+  'Thu',
+  'Fri',
+  'Sat',
+  'Sun',
+][chartDate(stamp, timezone).weekday - 1];
+
+String chartCrosshairLabel(
+  int stamp,
+  String timezone, {
+  bool includeSeconds = false,
+}) {
+  final date = chartDate(stamp, timezone);
+  String pad(int value) => value.toString().padLeft(2, '0');
+  final clock =
+      '${pad(date.hour)}:${pad(date.minute)}${includeSeconds ? ':${pad(date.second)}' : ''}';
+  return '${chartWeekdayLabel(stamp, timezone)} ${date.year.toString().padLeft(4, '0')}-${pad(date.month)}-${pad(date.day)}  $clock';
+}
+
+bool chartDayBoundary(int previousStamp, int currentStamp, String timezone) {
+  final previous = chartDate(previousStamp, timezone);
+  final current = chartDate(currentStamp, timezone);
+  return previous.year != current.year ||
+      previous.month != current.month ||
+      previous.day != current.day;
+}
+
 int chartMidnight(int year, int month, int day, String timezone) {
   if (timezone == 'Local')
     return DateTime(year, month, day).millisecondsSinceEpoch ~/ 1000;

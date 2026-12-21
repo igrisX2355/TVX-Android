@@ -78,6 +78,7 @@ Map<String, dynamic> _fixture(
   return {
     'book': saved,
     'layout': 'Single',
+    'telegramPromptShown': true,
     'active': 0,
     'records': <String, String>{},
     'panes': [

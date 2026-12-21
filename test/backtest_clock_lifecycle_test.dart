@@ -54,6 +54,7 @@ void main() {
         TvxApp(
           markets,
           initial: {
+          'telegramPromptShown': true,
             'book': saved,
             'layout': 'Single',
             'active': 0,

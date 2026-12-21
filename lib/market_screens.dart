@@ -525,6 +525,19 @@ extension _MarketScreens on _TerminalState {
         ),
         const SizedBox(height: 8),
         _menuCard(
+          displayScale,
+          const ListTile(
+            leading: Icon(Icons.format_size, color: _ink),
+            title: Text('Interface size', style: TextStyle(color: _ink)),
+            subtitle: Text(
+              'Adjust chart and control size',
+              style: TextStyle(color: Colors.white54),
+            ),
+            trailing: Icon(Icons.chevron_right, color: Colors.white54),
+          ),
+        ),
+        const SizedBox(height: 8),
+        _menuCard(
           () => go(0),
           Padding(
             padding: const EdgeInsets.all(16),

@@ -3,6 +3,47 @@ import 'dart:ui';
 import 'chart_tools.dart';
 import 'markets.dart';
 
+int drawingBarCount(List<Candle> bars, int first, int second) {
+  final start = min(first, second);
+  final end = max(first, second);
+  return bars.where((bar) => bar.time >= start && bar.time <= end).length;
+}
+
+String drawingDurationLabel(int seconds) {
+  var remaining = seconds.abs();
+  final days = remaining ~/ 86400;
+  remaining %= 86400;
+  final hours = remaining ~/ 3600;
+  remaining %= 3600;
+  final minutes = remaining ~/ 60;
+  final parts = <String>[];
+  if (days > 0) parts.add('${days}d');
+  if (hours > 0) parts.add('${hours}h');
+  if (minutes > 0) parts.add('${minutes}m');
+  if (parts.isEmpty) parts.add('${remaining}s');
+  return parts.join(' ');
+}
+
+/// Returns the three price ratios displayed by a Cypher pattern. The values
+/// describe AB/XA, XC/XA, and CD/XC respectively; invalid zero-length legs are
+/// omitted so degenerate anchors never produce infinite labels.
+List<(int, String, double)> cypherPatternRatios(ChartDrawing drawing) {
+  if (drawing.tool != 'cypher' || drawing.points.length < 5) return const [];
+  final points = drawing.points;
+  final xa = (points[1].price - points[0].price).abs();
+  final xc = (points[3].price - points[0].price).abs();
+  final legs = [
+    (2, 'AB/XA', (points[2].price - points[1].price).abs(), xa),
+    (3, 'XC/XA', xc, xa),
+    (4, 'CD/XC', (points[4].price - points[3].price).abs(), xc),
+  ];
+  return [
+    for (final (anchorIndex, name, numerator, denominator) in legs)
+      if (denominator > 0 && (numerator / denominator).isFinite)
+        (anchorIndex, name, numerator / denominator),
+  ];
+}
+
 int drawingPointCount(String tool) => switch (tool) {
   'hline' ||
   'hray' ||
@@ -19,12 +60,17 @@ int drawingPointCount(String tool) => switch (tool) {
   'modified_schiff_pitchfork' ||
   'inside_pitchfork' ||
   'fib_ext' ||
+  'fib_channel' ||
   'long_position' ||
-  'short_position' => 3,
-  'abcd' || 'disjoint_channel' => 4,
-  'xabcd' => 5,
+  'short_position' ||
+  'bars_pattern' ||
+  'projection' ||
+  'sector' => 3,
+  'forecast' || 'ghost_feed' => 2,
+  'abcd' || 'disjoint_channel' || 'triangle_pattern' => 4,
+  'xabcd' || 'cypher' => 5,
   'elliott_wave' => 6,
-  'head_shoulders' => 7,
+  'head_shoulders' || 'three_drives' => 7,
   _ => 2,
 };
 
@@ -114,6 +160,52 @@ List<Path> drawingPaths(
       ];
     case 'disjoint_channel':
       return [line(a, b), line(c, points[3])];
+    case 'cypher':
+      return [
+        for (var i = 1; i < points.length; i++) line(points[i - 1], points[i]),
+      ];
+    case 'triangle_pattern':
+      return [line(a, c), line(b, points[3])];
+    case 'three_drives':
+      return [
+        for (var i = 1; i < points.length; i++) line(points[i - 1], points[i]),
+      ];
+    case 'forecast':
+      return [line(a, b), horizontal(b.dy, a.dx, b.dx)];
+    case 'bars_pattern':
+      final source = Rect.fromPoints(a, b);
+      final anchor = c;
+      final width = max(1.0, source.width);
+      final height = max(1.0, source.height);
+      final projected = Rect.fromLTWH(anchor.dx, anchor.dy, width, height);
+      return [
+        Path()..addRect(source),
+        Path()..addRect(projected),
+        line(
+          Offset(source.left, source.bottom),
+          Offset(projected.left, projected.bottom),
+        ),
+      ];
+    case 'ghost_feed':
+      final delta = b - a;
+      final mid = a + delta * .5;
+      return [line(a, b), line(mid, b + delta * .35)];
+    case 'projection':
+      final delta = c - a;
+      return [
+        line(a, b),
+        line(a + delta, b + delta),
+        line(a, a + delta),
+        line(b, b + delta),
+      ];
+    case 'sector':
+      final radius = max(1.0, (b - a).distance);
+      final start = (b - a).direction;
+      final end = (c - a).direction;
+      var sweep = end - start;
+      if (sweep <= 0) sweep += 2 * pi;
+      final oval = Rect.fromCircle(center: a, radius: radius);
+      return [line(a, b), line(a, c), Path()..addArc(oval, start, sweep)];
     case 'flat_top_bottom':
       return [line(a, b), horizontal(c.dy, a.dx, b.dx)];
     case 'channel':
@@ -166,6 +258,18 @@ List<Path> drawingPaths(
                 : r.right,
           ),
       ];
+    case 'fib_channel':
+      final delta = b - a;
+      final shift = delta.dx.abs() < 1e-6
+          ? Offset(c.dx - a.dx, 0)
+          : Offset(0, c.dy - a.dy - delta.dy * (c.dx - a.dx) / delta.dx);
+      return [
+        if (d.original?['showTrendLine'] != false) line(a, b),
+        for (final ratio in levels) line(a + shift * ratio, b + shift * ratio),
+      ];
+    case 'fib_time_zone':
+      final interval = b.dx - a.dx;
+      return [for (final ratio in levels) vertical(a.dx + interval * ratio)];
     case 'fib_fan':
       return [
         if (d.original?['showTrendLine'] != false) line(a, b),
@@ -184,7 +288,16 @@ List<Path> drawingPaths(
             ),
           ),
       ];
+    case 'gann_fan':
+      return [
+        for (final ratio in levels)
+          line(a, edge(a, Offset(b.dx - a.dx, (b.dy - a.dy) * ratio))),
+      ];
     case 'gann_box':
+    case 'gann_square':
+      // The existing two-anchor drawing model has no independent price/time
+      // scale ratio. Keep Gann Square bounded to the same deterministic grid
+      // geometry as Gann Box until the chart supplies that scale metadata.
       return [
         for (int i = 0; i <= 8; i++) ...[
           horizontal(r.top + i * r.height / 8, r.left, r.right),

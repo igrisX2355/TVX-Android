@@ -4,10 +4,106 @@ import 'package:tvx_pro/markets.dart';
 
 void main() {
   test(
+    'drawing caption styles validate metadata and survive serialization',
+    () {
+      final drawing = ChartDrawing(
+        'trendline',
+        const [ChartPoint(60, 1), ChartPoint(120, 2)],
+        original: {
+          'textColor': 0xfff23645,
+          'fontSize': 14,
+          'textBold': true,
+          'textItalic': true,
+        },
+      );
+      final restored = ChartDrawing.fromJson(drawing.toJson());
+      expect(drawingTextAppearance(restored), (
+        color: 0xfff23645,
+        fontSize: 14.0,
+        bold: true,
+        italic: true,
+      ));
+      final invalid = ChartDrawing(
+        'text',
+        const [ChartPoint(60, 1)],
+        color: 0xff112233,
+        original: {'textColor': 'bad', 'fontSize': double.nan},
+      );
+      expect(drawingTextAppearance(invalid), (
+        color: 0xff112233,
+        fontSize: 12.0,
+        bold: false,
+        italic: false,
+      ));
+    },
+  );
+  test(
+    'interval ranges filter numeric units and preserve legacy selections',
+    () {
+      ChartDrawing drawing(Map<String, dynamic> metadata) => ChartDrawing(
+        'trendline',
+        const [ChartPoint(60, 1), ChartPoint(120, 2)],
+        original: metadata,
+      );
+      final d = drawing({
+        'visibilityRanges': {
+          'Minutes': {'enabled': true, 'min': 5, 'max': 30},
+          'Hours': {'enabled': false, 'min': 1, 'max': 24},
+        },
+      });
+      expect(drawingVisibleOnFrame(d, '1m'), false);
+      expect(drawingVisibleOnFrame(d, '5m'), true);
+      expect(drawingVisibleOnFrame(d, '30m'), true);
+      expect(drawingVisibleOnFrame(d, '45m'), false);
+      expect(drawingVisibleOnFrame(d, '1h'), false);
+      expect(drawingVisibleOnFrame(d, '1M'), true);
+      expect(
+        drawingVisibleOnFrame(
+          drawing({
+            'visibleTimeframes': ['1m'],
+          }),
+          '5m',
+        ),
+        false,
+      );
+      expect(drawingVisibleOnFrame(drawing({'visible': false}), '1m'), false);
+    },
+  );
+
+  test('Heikin Ashi preserves time and volume while smoothing OHLC', () {
+    final bars = heikinAshiBars([
+      const Candle(60, 10, 14, 8, 12, 3),
+      const Candle(120, 12, 16, 10, 14, 5),
+    ]);
+
+    expect(bars.length, 2);
+    expect(bars[0].time, 60);
+    expect(bars[0].open, 11);
+    expect(bars[0].high, 14);
+    expect(bars[0].low, 8);
+    expect(bars[0].close, 11);
+    expect(bars[0].volume, 3);
+    expect(bars[1].time, 120);
+    expect(bars[1].open, 11);
+    expect(bars[1].high, 16);
+    expect(bars[1].low, 10);
+    expect(bars[1].close, 13);
+    expect(bars[1].volume, 5);
+  });
+
+  test(
     'new drawing defaults survive persistence without recolouring old tools',
     () {
       const points = [ChartPoint(60, 100), ChartPoint(120, 200)];
-      for (final tool in ['fib', 'fib_ext', 'fib_circle', 'fib_fan']) {
+      for (final tool in [
+        'fib',
+        'fib_ext',
+        'fib_channel',
+        'fib_time_zone',
+        'fib_circle',
+        'fib_fan',
+        'gann_fan',
+      ]) {
         final fresh = ChartDrawing(tool, points);
         expect(fresh.original!['fibOneColor'], false);
         expect(
@@ -32,6 +128,23 @@ void main() {
       expect(const ChartDrawing('brush', points).color, 0xff00bcd4);
       expect(const ChartDrawing('circle', points).color, 0xffff9800);
       expect(const ChartDrawing('triangle', points).color, 0xff089981);
+      for (final tool in ['cypher', 'triangle_pattern', 'three_drives']) {
+        final drawing = ChartDrawing(tool, points);
+        expect(drawing.color, 0xff089981, reason: tool);
+        expect(drawing.original, isNotNull, reason: tool);
+        expect(drawing.original!['showFill'], false, reason: tool);
+      }
+      for (final tool in [
+        'forecast',
+        'bars_pattern',
+        'ghost_feed',
+        'projection',
+        'sector',
+      ]) {
+        final drawing = ChartDrawing(tool, points);
+        expect(drawing.original, isNotNull, reason: tool);
+        expect(drawing.original!['showFill'], false, reason: tool);
+      }
       expect(const ChartDrawing('trendline', points).color, 0xff2962ff);
       expect(
         const ChartDrawing('circle', points, color: 0xff123456).color,
@@ -261,15 +374,212 @@ void main() {
   });
 
   test('drawings survive workspace serialization with tool and anchors', () {
-    const drawing = ChartDrawing('ray', [
-      ChartPoint(120, 42.5),
-      ChartPoint(180, 48),
-    ]);
+    const drawing = ChartDrawing(
+      'ray',
+      [ChartPoint(120, 42.5), ChartPoint(180, 48)],
+      width: 4,
+      style: 'dotted',
+    );
     final restored = ChartDrawing.fromJson(drawing.toJson());
     expect(restored.tool, 'ray');
     expect(restored.points, [
       const ChartPoint(120, 42.5),
       const ChartPoint(180, 48),
     ]);
+    expect(restored.width, 4);
+    expect(restored.style, 'dotted');
+    // Windows records use lineWidth/lineStyle; keep accepting that schema.
+    final windows = ChartDrawing.fromJson({
+      'tool': 'ray',
+      'points': drawing.points.map((v) => v.toJson()).toList(),
+      'color': drawing.color,
+      'width': 2,
+      'style': 'dashed',
+    });
+    expect(windows.width, 2);
+    expect(windows.style, 'dashed');
+
+    // Exports can retain old Windows fields while carrying newer native
+    // fields for a drawing that has since been restyled.
+    final restyledExport = ChartDrawing.fromJson({
+      ...windows.toJson(),
+      ...drawing.toJson(),
+    });
+    expect(restyledExport.width, 4);
+    expect(restyledExport.style, 'dotted');
+  });
+
+  test('drawing templates persist style metadata without geometry', () {
+    const points = [ChartPoint(60, 100), ChartPoint(120, 200)];
+    final drawing = ChartDrawing(
+      'trendline',
+      points,
+      text: 'keep this note',
+      color: 0xff123456,
+      width: 3,
+      style: 'dashed',
+      original: {
+        'id': 'draw-1',
+        'tool': 'trendline',
+        'points': [
+          {'time': 60, 'price': 100},
+        ],
+        'lineWidth': 3,
+        'lineStyle': 'dashed',
+        'snap45': true,
+        'showPriceLabels': false,
+      },
+    );
+    final template = DrawingTemplate.fromDrawing('My line', drawing);
+    final restored = DrawingTemplate.fromJson(template.toJson());
+    final applied = restored.applyTo(
+      ChartDrawing('trendline', points, text: 'keep this note'),
+    );
+
+    expect(restored.name, 'My line');
+    expect(restored.tool, 'trendline');
+    expect(restored.metadata, {'snap45': true, 'showPriceLabels': false});
+    expect(applied.points, points);
+    expect(applied.text, 'keep this note');
+    expect(applied.width, 3);
+    expect(applied.style, 'dashed');
+    expect(applied.original?['snap45'], isTrue);
+    expect(applied.original?['showPriceLabels'], isFalse);
+    expect(applied.original?['color'], 0xff123456);
+    expect(applied.original?['width'], 3);
+    expect(applied.original?['style'], 'dashed');
+    expect(applied.original?['lineWidth'], 3);
+    expect(applied.original?['lineStyle'], 'dashed');
+    expect(applied.original?['templateId'], restored.id);
+  });
+
+  test('drawing templates switch styles sequentially on one drawing', () {
+    const points = [ChartPoint(60, 100), ChartPoint(120, 200)];
+    const drawing = ChartDrawing('trendline', points, text: 'keep');
+    final thinBlue = DrawingTemplate.fromDrawing(
+      'Thin blue',
+      const ChartDrawing(
+        'trendline',
+        points,
+        color: 0xff2962ff,
+        width: 1,
+        style: 'solid',
+      ),
+    );
+    final thickRed = DrawingTemplate.fromDrawing(
+      'Thick red',
+      const ChartDrawing(
+        'trendline',
+        points,
+        color: 0xffad2936,
+        width: 4,
+        style: 'dashed',
+      ),
+    );
+
+    final first = thinBlue.applyTo(drawing);
+    final second = thickRed.applyTo(first);
+    expect(first.color, 0xff2962ff);
+    expect(first.width, 1);
+    expect(first.style, 'solid');
+    expect(second.color, 0xffad2936);
+    expect(second.width, 4);
+    expect(second.style, 'dashed');
+    expect(second.points, points);
+    expect(second.text, 'keep');
+  });
+
+  test('drawing templates reset omitted tool settings to defaults', () {
+    const points = [ChartPoint(60, 100), ChartPoint(120, 200)];
+    final defaultRectangle = DrawingTemplate.fromDrawing(
+      'Outline',
+      const ChartDrawing('rect', points),
+    );
+    final filledRectangle = ChartDrawing(
+      'rect',
+      points,
+      original: {'showFill': true, 'fillOpacity': .8, 'customTarget': 'keep'},
+    );
+
+    final applied = defaultRectangle.applyTo(filledRectangle);
+    expect(applied.original?['showFill'], isNull);
+    expect(applied.original?['fillOpacity'], isNull);
+    expect(applied.original?['customTarget'], 'keep');
+    expect(applied.points, points);
+    expect(applied.tool, 'rect');
+  });
+
+  test('non-trendline template applies style without replacing geometry', () {
+    const sourcePoints = [ChartPoint(60, 100)];
+    const targetPoints = [ChartPoint(180, 125)];
+    final template = DrawingTemplate.fromDrawing(
+      'Red horizontal',
+      const ChartDrawing(
+        'hline',
+        sourcePoints,
+        color: 0xffad2936,
+        width: 4,
+        style: 'dotted',
+      ),
+    );
+
+    final applied = template.applyTo(const ChartDrawing('hline', targetPoints));
+    expect(applied.color, 0xffad2936);
+    expect(applied.width, 4);
+    expect(applied.style, 'dotted');
+    expect(applied.points, targetPoints);
+  });
+
+  test('templates do not capture visibility or clear template identity data', () {
+    final template = DrawingTemplate.fromDrawing(
+      'Every interval',
+      const ChartDrawing(
+        'trendline',
+        [ChartPoint(60, 100), ChartPoint(120, 200)],
+        original: {
+          'visibilityRanges': {
+            'Minutes': {'enabled': true, 'min': 1, 'max': 5},
+          },
+          'visibleTimeframes': ['5m'],
+          'showPriceLabels': false,
+        },
+      ),
+    );
+    expect(template.metadata.containsKey('visibilityRanges'), isFalse);
+    expect(template.metadata.containsKey('visibleTimeframes'), isFalse);
+    expect(template.metadata['showPriceLabels'], isFalse);
+
+    final applied = template.applyTo(
+      const ChartDrawing(
+        'trendline',
+        [ChartPoint(180, 125), ChartPoint(240, 225)],
+        original: {
+          'visibilityRanges': {
+            'Minutes': {'enabled': true, 'min': 1, 'max': 5},
+          },
+        },
+      ),
+    );
+    expect(applied.original?.containsKey('visibilityRanges'), isFalse);
+    expect(applied.original?['showPriceLabels'], isFalse);
+  });
+
+  test('drawing templates reject blank names and tools', () {
+    expect(
+      () => DrawingTemplate.fromJson({
+        'id': 'empty-name',
+        'name': ' ',
+        'tool': 'trendline',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => DrawingTemplate.fromJson({
+        'id': 'empty-tool',
+        'name': 'Template',
+        'tool': ' ',
+      }),
+      throwsFormatException,
+    );
   });
 }

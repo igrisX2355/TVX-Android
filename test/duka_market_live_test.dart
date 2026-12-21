@@ -22,6 +22,7 @@ void main() {
       TvxApp(
         markets,
         initial: const {
+            'telegramPromptShown': true,
           'watch': ['Dukascopy:eurusd', 'Dukascopy:gbpjpy'],
         },
         history: (market, frame, {int? before}) async => [

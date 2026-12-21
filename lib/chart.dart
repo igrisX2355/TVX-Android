@@ -1794,6 +1794,8 @@ class _Plot extends CustomPainter {
     this.events,
   ) : panelRanges = Map.of(pane.view.panelRanges),
       draftSnapshot = List.of(draft),
+      drawingSnapshot = List.of(pane.drawings),
+      selectedDrawingSnapshot = pane.selectedDrawing,
       seriesSnapshot = Map.of(pane.series),
       panelsSnapshot = Map.of(pane.panels),
       scalesSnapshot = Map.of(pane.independentScales);
@@ -1801,6 +1803,8 @@ class _Plot extends CustomPainter {
   final ChartDrawing? moving, preview, placement;
   final Map<String, ({double low, double high})> panelRanges;
   final List<ChartPoint> draftSnapshot;
+  final List<ChartDrawing> drawingSnapshot;
+  final ChartDrawing? selectedDrawingSnapshot;
   final Map<String, List<double?>> seriesSnapshot, panelsSnapshot;
   final Map<String, String> scalesSnapshot;
   final _ranges = <String, ({double low, double high})?>{};
@@ -1942,6 +1946,7 @@ class _Plot extends CustomPainter {
       double? width,
       bool center = false,
       bool bold = false,
+      bool italic = false,
     }) {
       final t = labels.get(
         label,
@@ -1949,6 +1954,7 @@ class _Plot extends CustomPainter {
         font,
         max(1, width ?? size.width - left),
         bold,
+        italic,
       );
       t.paint(
         canvas,
@@ -2031,10 +2037,21 @@ class _Plot extends CustomPainter {
     line(w, 0, w, h, grid);
     line(0, h, w, h, grid);
     String date(int stamp, {bool full = false}) {
-      final iso = chartDate(stamp, pane.timezone).toIso8601String();
-      if (time.seconds >= 86400) return iso.substring(full ? 0 : 5, 10);
+      final local = chartDate(stamp, pane.timezone);
+      final iso = local.toIso8601String();
+      if (time.seconds >= 86400) {
+        return full
+            ? '${chartWeekdayLabel(stamp, pane.timezone)} ${iso.substring(0, 10)}'
+            : iso.substring(5, 10);
+      }
       final clock = iso.substring(11, time.seconds < 60 ? 19 : 16);
-      if (full) return '${iso.substring(0, 10)}  $clock';
+      if (full) {
+        return chartCrosshairLabel(
+          stamp,
+          pane.timezone,
+          includeSeconds: time.seconds < 60,
+        );
+      }
       return clock == '00:00' ? iso.substring(8, 10) : clock;
     }
 
@@ -2057,6 +2074,16 @@ class _Plot extends CustomPainter {
           bold: label.length == 2,
           font: tickFont,
         );
+      }
+    }
+    if (time.seconds < 86400) {
+      for (int i = max(first + 1, 1); i < end; i++) {
+        if (!chartDayBoundary(bars[i - 1].time, bars[i].time, pane.timezone)) {
+          continue;
+        }
+        final px = x(i - first) - dx / 2;
+        if (px <= 0 || px >= w) continue;
+        line(px, 0, px, h, const Color(0xffcfd3d8));
       }
     }
     canvas.save();
@@ -2308,6 +2335,38 @@ class _Plot extends CustomPainter {
             py - 15,
           );
         }
+        final reward = (target.price - a.price).abs();
+        final barsCount = drawingBarCount(bars, a.time, target.time);
+        final start = min(px, right);
+        text(
+          (d.tool == 'long_position' ? 'Long' : 'Short') +
+              '  E ' +
+              price(a.price) +
+              '  SL ' +
+              price(stop.price) +
+              '  TP ' +
+              price(target.price),
+          start,
+          py - 31,
+          font: 10,
+        );
+        text(
+          'Risk ' + price(risk) + '  Reward ' + price(reward),
+          start,
+          py - 18,
+          font: 10,
+        );
+        text(
+          (barsCount > 0 ? barsCount.toString() + ' bars  ' : '') +
+              drawingDurationLabel(target.time - a.time) +
+              '  ' +
+              date(a.time, full: true) +
+              ' → ' +
+              date(target.time, full: true),
+          start,
+          py - 5,
+          font: 9,
+        );
       }
       final shapes = paths(d);
       final fib = d.tool.startsWith('fib');
@@ -2446,7 +2505,22 @@ class _Plot extends CustomPainter {
           );
         }
       }
+      if (d.tool == 'cypher' && showLevels) {
+        final ratios = cypherPatternRatios(d);
+        for (final (anchorIndex, name, ratio) in ratios) {
+          final point = d.points[anchorIndex];
+          text(
+            '$name ${ratio.toStringAsFixed(3)}',
+            at(point.time) + 5,
+            y(point.price) - 16,
+            color: color,
+            width: 112,
+            font: 11,
+          );
+        }
+      }
       if (d.text.isNotEmpty) {
+        final appearance = drawingTextAppearance(d);
         if (d.tool == 'callout') {
           fill(Rect.fromLTWH(px, py - 19, 128, 20), color.withAlpha(40));
         }
@@ -2467,15 +2541,15 @@ class _Plot extends CustomPainter {
           d.text,
           x,
           textY,
-          color: color,
+          color: Color(appearance.color),
+          bold: appearance.bold,
+          italic: appearance.italic,
           width: 150,
-          font: ((d.original?['fontSize'] as num?)?.toDouble() ?? 12).clamp(
-            8,
-            32,
-          ),
+          font: appearance.fontSize,
         );
       }
-      if (['hline', 'hray'].contains(d.tool)) {
+      if (['hline', 'hray'].contains(d.tool) &&
+          d.original?['showPriceLabels'] != false) {
         text(price(a.price), w - 69, py - 15, color: color);
       }
       if (d.points.length >= 2) {
@@ -2495,13 +2569,39 @@ class _Plot extends CustomPainter {
           'date_range',
           'info_line',
         ].contains(d.tool)) {
-          final duration = Duration(seconds: (b.time - a.time).abs());
           final change = b.price - a.price;
+          final seconds = (b.time - a.time).abs();
+          final barsCount = drawingBarCount(bars, a.time, b.time);
+          final percent = a.price == 0
+              ? null
+              : (100 * change / a.price).toStringAsFixed(2);
+          final duration = drawingDurationLabel(seconds);
+          final left = min(px, at(b.time));
+          final top = min(py, y(b.price)) - 16;
+          final summary = d.tool == 'date_range'
+              ? drawingDurationLabel(seconds) +
+                    (barsCount > 0 ? '  ' + barsCount.toString() + ' bars' : '')
+              : (change >= 0 ? '+' : '') +
+                    price(change) +
+                    (percent == null ? '' : '  ' + percent + '%  ') +
+                    duration +
+                    (barsCount > 0
+                        ? '  ' + barsCount.toString() + ' bars'
+                        : '');
+          text(summary, left, top, color: color, font: 10);
           text(
-            '${d.tool == 'date_range' ? '' : '${price(change)}  ${a.price == 0 ? '' : (100 * change / a.price).toStringAsFixed(2)}%  '}${duration.inHours}h ${duration.inMinutes % 60}m',
-            min(px, at(b.time)),
-            min(py, y(b.price)) - 16,
+            price(a.price) + ' → ' + price(b.price),
+            left,
+            top + 13,
             color: color,
+            font: 10,
+          );
+          text(
+            date(a.time, full: true) + ' → ' + date(b.time, full: true),
+            left,
+            top + 26,
+            color: color,
+            font: 9,
           );
         }
         final letters = switch (d.tool) {
@@ -2830,8 +2930,8 @@ class _Plot extends CustomPainter {
       !mapEquals(seriesSnapshot, old.seriesSnapshot) ||
       !mapEquals(panelsSnapshot, old.panelsSnapshot) ||
       pane.study != old.pane.study ||
-      pane.drawings != old.pane.drawings ||
-      pane.selectedDrawing != old.pane.selectedDrawing ||
+      !listEquals(drawingSnapshot, old.drawingSnapshot) ||
+      selectedDrawingSnapshot != old.selectedDrawingSnapshot ||
       pane.style != old.pane.style ||
       pane.grid != old.pane.grid ||
       pane.monochrome != old.pane.monochrome ||
@@ -2869,15 +2969,16 @@ class _BracketLine extends CustomPainter {
 /// Native paragraphs are explicitly disposed on eviction and when the chart exits.
 class _ChartLabels {
   final _items =
-      LinkedHashMap<(String, Color, double, double, bool), TextPainter>();
+      LinkedHashMap<(String, Color, double, double, bool, bool), TextPainter>();
   TextPainter get(
     String text,
     Color color,
     double font,
     double width,
-    bool bold,
-  ) {
-    final key = (text, color, font, width, bold);
+    bool bold, [
+    bool italic = false,
+  ]) {
+    final key = (text, color, font, width, bold, italic);
     final cached = _items.remove(key);
     if (cached != null) {
       _items[key] = cached;
@@ -2890,6 +2991,7 @@ class _ChartLabels {
           fontFamily: 'Roboto',
           fontSize: font,
           fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
+          fontStyle: italic ? FontStyle.italic : FontStyle.normal,
           color: color,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),

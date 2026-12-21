@@ -41,6 +41,13 @@ class _DrawingSettingsState extends State<DrawingSettings> {
   late Set<String> visibleFrames = metadata['visibleTimeframes'] is List
       ? (metadata['visibleTimeframes'] as List).whereType<String>().toSet()
       : widget.frames.toSet();
+  final rangeFields = <String, List<TextEditingController>>{};
+  late final ranges = <String, Map<String, dynamic>>{
+    if (metadata['visibilityRanges'] case final Map saved)
+      for (final entry in saved.entries)
+        if (entry.key is String && entry.value is Map)
+          entry.key as String: Map<String, dynamic>.from(entry.value as Map),
+  };
   int tab = 0;
   String? error;
   bool get fibonacci => drawing.tool.startsWith('fib');
@@ -48,13 +55,40 @@ class _DrawingSettingsState extends State<DrawingSettings> {
   @override
   void dispose() {
     label.dispose();
-    for (final controller in [...prices, ...times, ...levelValues]) {
+    for (final controller in [
+      ...prices,
+      ...times,
+      ...levelValues,
+      ...rangeFields.values.expand((fields) => fields),
+    ]) {
       controller.dispose();
     }
     super.dispose();
   }
 
   void submit() {
+    for (final entry in rangeFields.entries) {
+      if (!ranges.containsKey(entry.key)) continue;
+      final low = int.tryParse(entry.value[0].text);
+      final high = int.tryParse(entry.value[1].text);
+      if (low == null ||
+          high == null ||
+          low < 1 ||
+          high < low ||
+          high > 100000) {
+        setState(() {
+          error =
+              'Use a minimum and maximum interval from 1 to 100000, in ascending order.';
+          tab = 3;
+        });
+        return;
+      }
+      ranges[entry.key]!.addAll({'min': low, 'max': high});
+    }
+    if (ranges.isNotEmpty)
+      metadata['visibilityRanges'] = ranges;
+    else
+      metadata.remove('visibilityRanges');
     final points = <ChartPoint>[];
     for (var i = 0; i < prices.length; i++) {
       final price = double.tryParse(prices[i].text);
@@ -65,7 +99,7 @@ class _DrawingSettingsState extends State<DrawingSettings> {
           time.abs() > 8640000000000) {
         setState(() {
           error = 'Enter a valid price and UTC timestamp for each point.';
-          tab = 1;
+          tab = 2;
         });
         return;
       }
@@ -486,6 +520,12 @@ class _DrawingSettingsState extends State<DrawingSettings> {
         toggle('Fib levels based on log scale', 'fibLog', initial: false),
     ],
     if (!fibonacci) ...[
+      if (drawing.tool == 'cypher') ...[
+        section('Pattern ratios'),
+        toggle('Show measured ratios', 'showLevelLabels'),
+      ],
+      if (['hline', 'hray'].contains(drawing.tool))
+        toggle('Price label', 'showPriceLabels'),
       if (drawing.tool == 'trendline') ...[
         toggle('Extend left', 'extendLeft', initial: false),
         toggle('Extend right', 'extendRight', initial: false),
@@ -497,53 +537,87 @@ class _DrawingSettingsState extends State<DrawingSettings> {
         opacityControl(),
       ],
     ],
-    section('Text'),
-    TextField(
-      controller: label,
-      enabled: !locked,
-      maxLength: 500,
-      minLines: 1,
-      maxLines: 3,
-      decoration: const InputDecoration(
-        hintText: 'Add a note to this drawing',
-        labelText: 'Text',
-      ),
-    ),
-    choice('Text alignment', 'textAlign', ['left', 'center', 'right'], 'left'),
-    choice('Vertical alignment', 'textVerticalAlign', [
-      'top',
-      'middle',
-      'bottom',
-    ], 'top'),
+  ];
+
+  List<Widget> textControls() => [
+    const SizedBox(height: 24),
     Row(
       children: [
-        const Expanded(child: Text('Font size')),
-        SizedBox(
-          width: 142,
+        colorButton(
+          metadata['textColor'] as int? ?? drawing.color,
+          (value) => setState(() => metadata['textColor'] = value),
+          'Text color',
+        ),
+        const SizedBox(width: 8),
+        Expanded(
           child: DropdownButtonFormField<int>(
             initialValue: ((metadata['fontSize'] as num?)?.toInt() ?? 12).clamp(
               8,
               32,
             ),
-            isExpanded: true,
-            decoration: const InputDecoration(
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 10,
-              ),
-            ),
+            decoration: const InputDecoration(labelText: 'Font size'),
             items: [
               for (var i = 8; i <= 32; i++)
-                DropdownMenuItem(value: i, child: Text('$i px')),
+                DropdownMenuItem(value: i, child: Text('$i')),
             ],
             onChanged: locked
                 ? null
                 : (value) => setState(() => metadata['fontSize'] = value),
           ),
         ),
+        const SizedBox(width: 8),
+        _formatToggle('Bold', Icons.format_bold, 'textBold'),
+        const SizedBox(width: 8),
+        _formatToggle('Italic', Icons.format_italic, 'textItalic'),
       ],
     ),
+    const SizedBox(height: 18),
+    TextField(
+      key: const ValueKey('drawing-text'),
+      controller: label,
+      enabled: !locked,
+      maxLength: 500,
+      minLines: 5,
+      maxLines: 5,
+      decoration: const InputDecoration(hintText: 'Add text'),
+    ),
+    const SizedBox(height: 12),
+    choice('Text alignment', 'textAlign', ['left', 'center', 'right'], 'left'),
+    choice('Vertical alignment', 'textVerticalAlign', [
+      'top',
+      'middle',
+      'bottom',
+    ], 'top'),
   ];
+
+  Widget _formatToggle(String label, IconData icon, String key) {
+    final selected = metadata[key] == true;
+    return Tooltip(
+      message: label,
+      child: InkWell(
+        onTap: locked ? null : () => setState(() => metadata[key] = !selected),
+        borderRadius: BorderRadius.circular(7),
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: selected
+                ? TerminalColors.blue.withValues(alpha: .18)
+                : TerminalColors.field,
+            border: Border.all(
+              color: selected ? TerminalColors.blue : TerminalColors.line,
+            ),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Icon(
+            icon,
+            size: 19,
+            color: selected ? TerminalColors.ink : TerminalColors.muted,
+          ),
+        ),
+      ),
+    );
+  }
 
   List<Widget> coordinateControls() => [
     section(
@@ -552,58 +626,122 @@ class _DrawingSettingsState extends State<DrawingSettings> {
           'Prices and UTC timestamps determine the exact anchor positions.',
     ),
     for (var i = 0; i < prices.length; i++)
-      Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          border: Border.all(color: TerminalColors.line),
-          borderRadius: BorderRadius.circular(9),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Row(
           children: [
-            Text(
-              'ANCHOR ${i + 1}',
-              style: const TextStyle(
-                color: TerminalColors.muted,
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                letterSpacing: .9,
+            SizedBox(
+              width: 40,
+              child: Text(
+                '#${i + 1}',
+                style: const TextStyle(color: Color(0xffbdbdbd)),
               ),
             ),
-            const SizedBox(height: 13),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: prices[i],
-                    enabled: !locked,
-                    key: ValueKey('drawing-price-$i'),
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                      signed: true,
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: prices[i],
+                      enabled: !locked,
+                      key: ValueKey('drawing-price-$i'),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                        signed: true,
+                      ),
+                      decoration: const InputDecoration(labelText: 'Price'),
                     ),
-                    decoration: const InputDecoration(labelText: 'Price'),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: times[i],
-                    enabled: !locked,
-                    key: ValueKey('drawing-time-$i'),
-                    keyboardType: const TextInputType.numberWithOptions(
-                      signed: true,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: times[i],
+                      enabled: !locked,
+                      key: ValueKey('drawing-time-$i'),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        signed: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'UTC seconds',
+                      ),
                     ),
-                    decoration: const InputDecoration(labelText: 'UTC seconds'),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
       ),
   ];
+
+  Widget intervalRange(String name, List<String> frames) {
+    final maximum = drawingIntervalGroups.values
+        .firstWhere((item) => item.$1 == name, orElse: () => (name, 100000))
+        .$2;
+    final fields = rangeFields.putIfAbsent(
+      name,
+      () => [
+        TextEditingController(text: (ranges[name]?['min'] ?? 1).toString()),
+        TextEditingController(
+          text: (ranges[name]?['max'] ?? maximum).toString(),
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(name),
+              value: frames.any(visibleFrames.contains),
+              onChanged: locked
+                  ? null
+                  : (value) => setState(() {
+                      if (value == true)
+                        visibleFrames.addAll(frames);
+                      else
+                        visibleFrames.removeAll(frames);
+                      ranges[name] = {
+                        ...?ranges[name],
+                        'enabled': value == true,
+                      };
+                    }),
+            ),
+          ),
+          SizedBox(
+            width: (MediaQuery.sizeOf(context).width * .3).clamp(100, 136),
+            child: Column(
+              children: [
+                for (var i = 0; i < 2; i++)
+                  Padding(
+                    padding: EdgeInsets.only(top: i == 0 ? 0 : 8),
+                    child: TextField(
+                      key: ValueKey(
+                        'visibility-$name-' + (i == 0 ? 'min' : 'max'),
+                      ),
+                      controller: fields[i],
+                      enabled: !locked,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: i == 0 ? 'From' : 'To',
+                      ),
+                      onChanged: (_) => ranges.putIfAbsent(
+                        name,
+                        () => {'enabled': frames.any(visibleFrames.contains)},
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   List<Widget> visibilityControls() {
     String group(String frame) => switch (frame[frame.length - 1]) {
@@ -620,10 +758,7 @@ class _DrawingSettingsState extends State<DrawingSettings> {
       groups.putIfAbsent(group(frame), () => []).add(frame);
     }
     return [
-      section(
-        'Show drawing on',
-        subtitle: 'Choose the chart intervals where this drawing is visible.',
-      ),
+      const SizedBox(height: 16),
       CheckboxListTile(
         contentPadding: EdgeInsets.zero,
         controlAffinity: ListTileControlAffinity.leading,
@@ -631,42 +766,95 @@ class _DrawingSettingsState extends State<DrawingSettings> {
         value: widget.frames.every(visibleFrames.contains),
         onChanged: locked
             ? null
-            : (value) => setState(
-                () => visibleFrames = value! ? widget.frames.toSet() : {},
-              ),
+            : (value) => setState(() {
+                visibleFrames = value! ? widget.frames.toSet() : {};
+                ranges.clear();
+                for (final entry in rangeFields.entries) {
+                  entry.value[0].text = '1';
+                  entry.value[1].text = drawingIntervalGroups.values
+                      .firstWhere(
+                        (item) => item.$1 == entry.key,
+                        orElse: () => (entry.key, 100000),
+                      )
+                      .$2
+                      .toString();
+                }
+              }),
       ),
       const Divider(),
-      for (final entry in groups.entries) ...[
-        section(entry.key),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final frame in entry.value)
-              FilterChip(
-                label: Text(frame),
-                selected: visibleFrames.contains(frame),
-                onSelected: locked
-                    ? null
-                    : (value) => setState(() {
-                        if (value) {
-                          visibleFrames.add(frame);
-                        } else {
-                          visibleFrames.remove(frame);
-                        }
-                      }),
-              ),
-          ],
-        ),
-      ],
+      for (final entry in groups.entries) intervalRange(entry.key, entry.value),
+      const Divider(),
+      ExpansionTile(
+        title: const Text('Specific intervals'),
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(bottom: 16),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final frame in widget.frames)
+                FilterChip(
+                  label: Text(frame),
+                  selected: visibleFrames.contains(frame),
+                  onSelected: locked
+                      ? null
+                      : (value) => setState(() {
+                          if (value) {
+                            visibleFrames.add(frame);
+                          } else {
+                            visibleFrames.remove(frame);
+                          }
+                        }),
+                ),
+            ],
+          ),
+        ],
+      ),
     ];
   }
 
   @override
   Widget build(BuildContext context) => Theme(
-    data: terminalTheme(),
+    data: terminalTheme().copyWith(
+      scaffoldBackgroundColor: Colors.black,
+      colorScheme: terminalTheme().colorScheme.copyWith(
+        primary: const Color(0xffeeeeee),
+        onPrimary: Colors.black,
+        surface: Colors.black,
+        onSurface: const Color(0xffbdbdbd),
+        onSurfaceVariant: const Color(0xff858585),
+        outline: const Color(0xff444444),
+      ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? const Color(0xffeeeeee)
+              : Colors.transparent,
+        ),
+        checkColor: const WidgetStatePropertyAll(Colors.black),
+        side: const BorderSide(color: Color(0xffbdbdbd), width: 1.2),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
+      ),
+      inputDecorationTheme: terminalTheme().inputDecorationTheme.copyWith(
+        filled: false,
+        border: const OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(7)),
+          borderSide: BorderSide(color: Color(0xff444444)),
+        ),
+        enabledBorder: const OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(7)),
+          borderSide: BorderSide(color: Color(0xff444444)),
+        ),
+        focusedBorder: const OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(7)),
+          borderSide: BorderSide(color: Color(0xffeeeeee)),
+        ),
+      ),
+    ),
     child: Material(
-      color: TerminalColors.background,
+      color: Colors.black,
       child: SafeArea(
         top: false,
         child: LayoutBuilder(
@@ -676,7 +864,7 @@ class _DrawingSettingsState extends State<DrawingSettings> {
             final available = bounds.maxHeight.isFinite
                 ? bounds.maxHeight
                 : screen;
-            final height = (available - inset).clamp(0.0, screen * .94);
+            final height = (available - inset).clamp(0.0, screen);
             return Padding(
               padding: EdgeInsets.only(bottom: inset),
               child: SizedBox(
@@ -704,14 +892,6 @@ class _DrawingSettingsState extends State<DrawingSettings> {
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                if (height > 360)
-                                  const Text(
-                                    'Drawing settings',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: TerminalColors.muted,
-                                    ),
-                                  ),
                               ],
                             ),
                           ),
@@ -737,6 +917,7 @@ class _DrawingSettingsState extends State<DrawingSettings> {
                       children: [
                         for (final (i, title) in [
                           'Style',
+                          'Text',
                           'Coordinates',
                           'Visibility',
                         ].indexed)
@@ -807,7 +988,8 @@ class _DrawingSettingsState extends State<DrawingSettings> {
                         padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
                         children: switch (tab) {
                           0 => styleControls(),
-                          1 => coordinateControls(),
+                          1 => textControls(),
+                          2 => coordinateControls(),
                           _ => visibilityControls(),
                         },
                       ),
@@ -817,22 +999,42 @@ class _DrawingSettingsState extends State<DrawingSettings> {
                       padding: const EdgeInsets.fromLTRB(8, 8, 20, 8),
                       child: Row(
                         children: [
-                          IconButton(
-                            tooltip: 'Delete drawing',
-                            onPressed: locked
-                                ? null
-                                : () => Navigator.pop(context, 'delete'),
-                            icon: const Icon(Icons.delete_outline, size: 21),
+                          PopupMenuButton<String>(
+                            tooltip: 'More drawing actions',
+                            enabled: !locked,
+                            onSelected: (value) {
+                              if (value == 'delete')
+                                Navigator.pop(context, 'delete');
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Delete drawing'),
+                              ),
+                            ],
+                            child: const SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Icon(Icons.more_horiz, size: 21),
+                            ),
                           ),
                           const Spacer(),
                           OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xffeeeeee),
+                              side: const BorderSide(color: Color(0xffbdbdbd)),
+                            ),
                             onPressed: () => Navigator.pop(context),
                             child: const Text('Cancel'),
                           ),
                           const SizedBox(width: 8),
                           FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xffeeeeee),
+                              foregroundColor: Colors.black,
+                            ),
                             onPressed: submit,
-                            child: const Text('Apply'),
+                            child: const Text('Ok'),
                           ),
                         ],
                       ),

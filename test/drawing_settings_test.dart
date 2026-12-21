@@ -63,7 +63,7 @@ void main() {
     ) async {
       await open(t, ChartDrawing(tool, points));
       await tap(t, find.text('Snap endpoints to 45 degrees'));
-      await tap(t, find.text('Apply'));
+      await tap(t, find.text('Ok'));
       expect(result!.original!['snap45'], true);
       final restored = ChartDrawing.fromWindowsJson(
         result!.windows('id', 'SPX500', '1m'),
@@ -74,6 +74,49 @@ void main() {
       }
     });
   }
+
+  testWidgets('hline price label setting persists through edit and import', (
+    t,
+  ) async {
+    await open(
+      t,
+      ChartDrawing(
+        'hline',
+        const [ChartPoint(60, 100)],
+        original: {'showPriceLabels': true},
+      ),
+    );
+    expect(find.text('Price label', skipOffstage: false), findsOneWidget);
+    await tap(t, find.text('Price label'));
+    await tap(t, find.text('Ok'));
+    expect(result!.original!['showPriceLabels'], false);
+    final restored = ChartDrawing.fromWindowsJson(
+      result!.windows('line-1', 'SPX500', '1m'),
+    );
+    expect(restored.original!['showPriceLabels'], false);
+  });
+
+  testWidgets('Cypher measured ratio visibility persists with drawing edits', (
+    t,
+  ) async {
+    await open(
+      t,
+      ChartDrawing('cypher', const [
+        ChartPoint(60, 80),
+        ChartPoint(120, 100),
+        ChartPoint(180, 90),
+        ChartPoint(240, 110),
+        ChartPoint(300, 95),
+      ]),
+    );
+    expect(
+      find.text('Show measured ratios', skipOffstage: false),
+      findsOneWidget,
+    );
+    await tap(t, find.text('Show measured ratios'));
+    await tap(t, find.text('Ok'));
+    expect(result!.original!['showLevelLabels'], false);
+  });
 
   testWidgets(
     'drawing edits apply levels, colors, coordinates and intervals together',
@@ -86,8 +129,9 @@ void main() {
       await t.enterText(find.byKey(const ValueKey('drawing-price-0')), '110');
       await t.enterText(find.byKey(const ValueKey('drawing-time-1')), '180');
       await tap(t, find.text('Visibility'));
+      await tap(t, find.text('Specific intervals'));
       await tap(t, find.text('5m'));
-      await tap(t, find.text('Apply'));
+      await tap(t, find.text('Ok'));
       expect(result!.points, const [ChartPoint(60, 110), ChartPoint(180, 200)]);
       expect(result!.original!['custom'], 'retained');
       expect(drawingFibSettings(result!)[1], {
@@ -131,7 +175,7 @@ void main() {
         ),
       );
       await t.enterText(find.byKey(const ValueKey('fib-level-0')), '-10000');
-      await tap(t, find.text('Apply'));
+      await tap(t, find.text('Ok'));
       expect(result, isNull);
       expect(
         find.text('These Fibonacci levels exceed the supported price range.'),
@@ -151,9 +195,10 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Style'), findsOneWidget);
       expect(find.text('Coordinates'), findsOneWidget);
+      expect(find.text('Text'), findsOneWidget);
       expect(find.text('Visibility'), findsOneWidget);
       expect(find.text('Cancel').hitTestable(), findsOneWidget);
-      expect(find.text('Apply').hitTestable(), findsOneWidget);
+      expect(find.text('Ok').hitTestable(), findsOneWidget);
       await tap(t, find.text('Coordinates'));
       await t.scrollUntilVisible(
         find.byKey(const ValueKey('drawing-price-0')),
@@ -251,5 +296,28 @@ void main() {
     );
     expect(paths, hasLength(1));
     expect(paths.single.getBounds().top.isFinite, isTrue);
+  });
+
+  testWidgets('text style persists on Ok and Cancel discards edits', (t) async {
+    final drawing = ChartDrawing('text', points, text: 'Original');
+    await open(t, drawing);
+    await tap(t, find.text('Text'));
+    await t.enterText(find.byType(TextField).first, 'Updated note');
+    await tap(t, find.byTooltip('Text color'));
+    await tap(t, find.text('#f23645'));
+    await tap(t, find.byTooltip('Bold'));
+    await tap(t, find.byTooltip('Italic'));
+    await tap(t, find.text('Ok'));
+    expect(result!.text, 'Updated note');
+    expect(result!.original!['textColor'], 0xfff23645);
+    expect(result!.original!['textBold'], isTrue);
+    expect(result!.original!['textItalic'], isTrue);
+
+    await open(t, result!);
+    await tap(t, find.text('Text'));
+    await t.enterText(find.byType(TextField).first, 'Discard this');
+    await tap(t, find.text('Cancel'));
+    expect(result, isNull);
+    expect(drawing.text, 'Original');
   });
 }

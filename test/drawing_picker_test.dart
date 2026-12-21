@@ -22,6 +22,7 @@ Future<void> openPicker(WidgetTester t) async {
   await t.pumpWidget(
     TvxApp(
       markets,
+      initial: {'telegramPromptShown': true},
       history: (m, f, {int? before}) async => [
         for (var i = 1; i <= 60; i++) Candle(i * 60, 10, 12, 8, 11, 1),
       ],
@@ -43,6 +44,9 @@ void main() {
     await tap(t, find.byTooltip('Add Trendline to favorites'));
     expect(find.text('Trendline'), findsOneWidget);
     expect(find.byTooltip('Remove Trendline from favorites'), findsOneWidget);
+    await tap(t, find.text('Favorites'));
+    expect(find.text('Trendline'), findsOneWidget);
+    expect(find.text('Ray'), findsNothing);
     await tap(t, find.byTooltip('Close drawing tools'));
     await tap(t, find.byKey(const ValueKey('starred-items-menu')));
     expect(find.text('DRAWING TOOLS'), findsOneWidget);
@@ -52,6 +56,25 @@ void main() {
       'trendline',
     );
     expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Forecasting and Measurement share one picker group', (t) async {
+    await openPicker(t);
+    await t.ensureVisible(find.text('Forecast & Measurement'));
+    await tap(t, find.text('Forecast & Measurement'));
+    for (final name in [
+      'Long Position',
+      'Short Position',
+      'Price Range',
+      'Date Range',
+      'Measure',
+    ]) {
+      expect(find.text(name), findsOneWidget, reason: name);
+    }
+    expect(find.text('Trendline'), findsNothing);
+    expect(find.text('Forecasting'), findsNothing);
+    expect(find.text('Measurement'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -204,7 +227,20 @@ void main() {
     await tap(t, find.text('Trend tools'));
     await tap(t, find.text('Horizontal Line'));
     await tap(t, find.byType(PricePane));
+    final selectedBeforeGlobalLock = t
+        .widget<PricePane>(find.byType(PricePane))
+        .selectedDrawing;
+    expect(selectedBeforeGlobalLock, isNotNull);
     await tap(t, find.byTooltip('Drawing tools'));
+    await tap(t, find.text('Tools'));
+    await tap(t, find.text('Lock all'));
+    expect(t.widget<PricePane>(find.byType(PricePane)).selectedDrawing, isNull);
+    await tap(t, find.text('Lock all'));
+    expect(
+      t.widget<PricePane>(find.byType(PricePane)).selectedDrawing,
+      same(selectedBeforeGlobalLock),
+    );
+    await tap(t, find.text('Trend tools'));
     await tap(t, find.text('Objects (1)'));
     expect(find.text('Clear unlocked drawings'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());

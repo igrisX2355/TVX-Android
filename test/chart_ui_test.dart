@@ -143,6 +143,7 @@ void main() {
       await t.pumpWidget(
         TvxApp(
           catalog,
+          initial: {'telegramPromptShown': true},
           history: (m, f, {int? before}) async => [
             for (int i = 0; i < 200; i++)
               Candle(i * 300, 100, 102, 99, 101, 15),
@@ -200,6 +201,7 @@ void main() {
     await tester.pumpWidget(
       TvxApp(
         catalog,
+        initial: {'telegramPromptShown': true},
         history: (m, f, {int? before}) async => [
           for (int i = 0; i < 60; i++)
             Candle(
@@ -231,8 +233,8 @@ void main() {
     await tester.ensureVisible(find.text('Trend tools'));
     await tester.tap(find.text('Trend tools'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Forecasting'));
-    await tester.tap(find.text('Forecasting'));
+    await tester.ensureVisible(find.text('Forecast & Measurement'));
+    await tester.tap(find.text('Forecast & Measurement'));
     await tester.pumpAndSettle();
     expect(find.text('Long Position'), findsOneWidget);
     await tester.ensureVisible(find.text('Annotations'));
@@ -347,6 +349,7 @@ void main() {
     await tester.pumpWidget(
       TvxApp(
         catalog,
+        initial: {'telegramPromptShown': true},
         history: (m, f, {int? before}) async => [
           for (int i = 0; i < 60; i++)
             Candle(

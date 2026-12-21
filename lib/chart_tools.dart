@@ -6,6 +6,26 @@ enum ScaleMode { regular, percent, log }
 
 enum IndicatorPane { overlay, separate }
 
+/// Converts source OHLC candles to Heikin Ashi candles while preserving time
+/// and volume alignment with the source series.
+List<Candle> heikinAshiBars(Iterable<Candle> source) {
+  final result = <Candle>[];
+  double? previousOpen;
+  double? previousClose;
+  for (final bar in source) {
+    final close = (bar.open + bar.high + bar.low + bar.close) / 4;
+    final open = previousOpen == null || previousClose == null
+        ? (bar.open + bar.close) / 2
+        : (previousOpen + previousClose) / 2;
+    final high = math.max(bar.high, math.max(open, close));
+    final low = math.min(bar.low, math.min(open, close));
+    result.add(Candle(bar.time, open, high, low, close, bar.volume));
+    previousOpen = open;
+    previousClose = close;
+  }
+  return result;
+}
+
 class DrawingToolDefinition {
   const DrawingToolDefinition(this.id, this.name, this.group);
   final String id, name, group;
@@ -47,14 +67,26 @@ const drawingToolCatalog = <DrawingToolDefinition>[
     'Fib Speed Resistance Fan',
     'Gann and Fibonacci',
   ),
+  DrawingToolDefinition('fib_channel', 'Fib Channel', 'Gann and Fibonacci'),
+  DrawingToolDefinition('fib_time_zone', 'Fib Time Zone', 'Gann and Fibonacci'),
   DrawingToolDefinition('fib_circle', 'Fib Circle', 'Gann and Fibonacci'),
   DrawingToolDefinition('gann_box', 'Gann Box', 'Gann and Fibonacci'),
+  DrawingToolDefinition('gann_fan', 'Gann Fan', 'Gann and Fibonacci'),
+  DrawingToolDefinition('gann_square', 'Gann Square', 'Gann and Fibonacci'),
   DrawingToolDefinition('abcd', 'ABCD Pattern', 'Patterns'),
   DrawingToolDefinition('xabcd', 'XABCD Pattern', 'Patterns'),
+  DrawingToolDefinition('cypher', 'Cypher Pattern', 'Patterns'),
+  DrawingToolDefinition('triangle_pattern', 'Triangle Pattern', 'Patterns'),
+  DrawingToolDefinition('three_drives', 'Three Drives', 'Patterns'),
   DrawingToolDefinition('head_shoulders', 'Head & Shoulders', 'Patterns'),
   DrawingToolDefinition('elliott_wave', 'Elliott Impulse Wave', 'Patterns'),
   DrawingToolDefinition('long_position', 'Long Position', 'Forecasting'),
   DrawingToolDefinition('short_position', 'Short Position', 'Forecasting'),
+  DrawingToolDefinition('forecast', 'Forecast', 'Forecasting'),
+  DrawingToolDefinition('bars_pattern', 'Bars Pattern', 'Forecasting'),
+  DrawingToolDefinition('ghost_feed', 'Ghost Feed', 'Forecasting'),
+  DrawingToolDefinition('projection', 'Projection', 'Forecasting'),
+  DrawingToolDefinition('sector', 'Sector', 'Forecasting'),
   DrawingToolDefinition('anchored_vp', 'Fixed-Range Volume Profile', 'Volume'),
   DrawingToolDefinition('anchored_vwap', 'Anchored VWAP', 'Volume'),
   DrawingToolDefinition('price_range', 'Price Range', 'Measurement'),
@@ -202,13 +234,25 @@ bool supportsDrawing45(String? tool) =>
 int defaultDrawingColor(String tool) => switch (tool) {
   'fib' ||
   'fib_ext' ||
+  'fib_channel' ||
+  'fib_time_zone' ||
   'fib_circle' ||
+  'gann_fan' ||
+  'gann_square' ||
+  'forecast' ||
   'long_position' ||
   'short_position' => 0xff808080,
   'brush' => 0xff00bcd4,
   'highlighter' => 0xfff23645,
   'circle' => 0xffff9800,
-  'triangle' || 'abcd' || 'xabcd' || 'head_shoulders' => 0xff089981,
+  'triangle' ||
+  'abcd' ||
+  'xabcd' ||
+  'cypher' ||
+  'triangle_pattern' ||
+  'three_drives' ||
+  'head_shoulders' => 0xff089981,
+  'bars_pattern' || 'ghost_feed' || 'projection' || 'sector' => 0xff2962ff,
   'elliott_wave' => 0xff3d85c6,
   'pitchfork' ||
   'schiff_pitchfork' ||
@@ -222,8 +266,20 @@ int defaultDrawingColor(String tool) => switch (tool) {
 Map<String, dynamic>? defaultDrawingMetadata(String tool) => switch (tool) {
   'fib' => _fibDefaults,
   'fib_ext' => _fibExtensionDefaults,
+  'fib_channel' => _fibChannelDefaults,
+  'fib_time_zone' => _fibTimeZoneDefaults,
   'fib_circle' => _fibCircleDefaults,
   'fib_fan' => _fibFanDefaults,
+  'gann_fan' => _gannFanDefaults,
+  'gann_square' => _gannSquareDefaults,
+  'cypher' => _cypherDefaults,
+  'triangle_pattern' => _trianglePatternDefaults,
+  'three_drives' => _threeDrivesDefaults,
+  'forecast' => _forecastDefaults,
+  'bars_pattern' => _barsPatternDefaults,
+  'ghost_feed' => _ghostFeedDefaults,
+  'projection' => _projectionDefaults,
+  'sector' => _sectorDefaults,
   _ => null,
 };
 
@@ -279,6 +335,97 @@ const _fibFanDefaults = <String, dynamic>{
     {'value': 0.75, 'enabled': true, 'color': 0xff2962ff},
     {'value': 1.0, 'enabled': true, 'color': 0xff808080},
   ],
+};
+
+const _fibChannelDefaults = <String, dynamic>{
+  'showLevelLabels': false,
+  'fibOneColor': false,
+  'fibLevelStyles': <Map<String, dynamic>>[
+    {'value': 0.0, 'enabled': true, 'color': 0xff808080},
+    {'value': .236, 'enabled': true, 'color': 0xfff23645},
+    {'value': .382, 'enabled': true, 'color': 0xffff9800},
+    {'value': .5, 'enabled': true, 'color': 0xff4caf50},
+    {'value': .618, 'enabled': true, 'color': 0xff089981},
+    {'value': .786, 'enabled': true, 'color': 0xff00bcd4},
+    {'value': 1.0, 'enabled': true, 'color': 0xff808080},
+    {'value': 1.618, 'enabled': true, 'color': 0xff2962ff},
+  ],
+};
+
+const _fibTimeZoneDefaults = <String, dynamic>{
+  'showTrendLine': false,
+  'showLevelLabels': false,
+  'fibOneColor': false,
+  'fibLevelStyles': <Map<String, dynamic>>[
+    {'value': 0.0, 'enabled': true, 'color': 0xff808080},
+    {'value': 1.0, 'enabled': true, 'color': 0xfff23645},
+    {'value': 2.0, 'enabled': true, 'color': 0xffff9800},
+    {'value': 3.0, 'enabled': true, 'color': 0xff4caf50},
+    {'value': 5.0, 'enabled': true, 'color': 0xff089981},
+    {'value': 8.0, 'enabled': true, 'color': 0xff00bcd4},
+    {'value': 13.0, 'enabled': true, 'color': 0xff2962ff},
+  ],
+};
+
+const _gannFanDefaults = <String, dynamic>{
+  'fibOneColor': false,
+  'fibLevelStyles': <Map<String, dynamic>>[
+    {'value': .125, 'enabled': true, 'color': 0xfff23645},
+    {'value': .25, 'enabled': true, 'color': 0xffff9800},
+    {'value': .3333333333, 'enabled': true, 'color': 0xff4caf50},
+    {'value': .5, 'enabled': true, 'color': 0xff089981},
+    {'value': 1.0, 'enabled': true, 'color': 0xff808080},
+    {'value': 2.0, 'enabled': true, 'color': 0xff00bcd4},
+    {'value': 3.0, 'enabled': true, 'color': 0xff2962ff},
+    {'value': 4.0, 'enabled': true, 'color': 0xfff23645},
+    {'value': 8.0, 'enabled': true, 'color': 0xffff9800},
+  ],
+};
+
+const _gannSquareDefaults = <String, dynamic>{'showTrendLine': false};
+
+const _cypherDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
+  'showLevelLabels': true,
+};
+
+const _trianglePatternDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
+  'showLevelLabels': false,
+};
+
+const _threeDrivesDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
+  'showLevelLabels': false,
+};
+
+const _forecastDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
+  'showPriceLabels': false,
+};
+
+const _barsPatternDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
+};
+
+const _ghostFeedDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
+};
+
+const _projectionDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
+};
+
+const _sectorDefaults = <String, dynamic>{
+  'showFill': false,
+  'fillOpacity': .12,
 };
 
 class ChartDrawing {
@@ -344,6 +491,8 @@ class ChartDrawing {
     'symbol': symbol,
     'timeframe': original?['timeframe'] ?? frame,
     'color': '#${(color & 0xffffff).toRadixString(16).padLeft(6, '0')}',
+    'lineWidth': width,
+    'lineStyle': style,
     'visible': original?['visible'] ?? true,
     if (sessionId != null) 'backtestSessionId': sessionId,
   };
@@ -357,17 +506,30 @@ class ChartDrawing {
   final String text;
 
   Map<String, Object> toJson() => {
-    if (original case final metadata?)
-      for (final entry in metadata.entries)
-        if (entry.value != null) entry.key: entry.value as Object,
     'tool': tool,
     if (sessionId != null) 'backtestSessionId': sessionId!,
     'points': points.map((point) => point.toJson()).toList(),
     'text': text,
     'color': color,
-    'lineWidth': width,
-    'lineStyle': style,
+    'width': width,
+    'style': style,
     'locked': locked,
+    if (original case final metadata?)
+      for (final entry in metadata.entries)
+        if (entry.value != null &&
+            !const {
+              'tool',
+              'backtestSessionId',
+              'points',
+              'text',
+              'color',
+              'width',
+              'style',
+              'lineWidth',
+              'lineStyle',
+              'locked',
+            }.contains(entry.key))
+          entry.key: entry.value as Object,
   };
 
   factory ChartDrawing.fromJson(Map<String, dynamic> json) => ChartDrawing(
@@ -386,8 +548,15 @@ class ChartDrawing {
                 radix: 16,
               ) ??
               0xff2962ff,
-    width: (json['lineWidth'] as num?)?.toDouble().clamp(1, 6) ?? 1.5,
-    style: json['lineStyle'] ?? 'solid',
+    width:
+        (json['width'] as num?)?.toDouble().clamp(1, 6) ??
+        (json['lineWidth'] as num?)?.toDouble().clamp(1, 6) ??
+        1.5,
+    style: const {'solid', 'dashed', 'dotted'}.contains(json['style'])
+        ? json['style'] as String
+        : const {'solid', 'dashed', 'dotted'}.contains(json['lineStyle'])
+        ? json['lineStyle'] as String
+        : 'solid',
     locked: json['locked'] == true,
   );
 
@@ -413,6 +582,179 @@ class ChartDrawing {
       ...points.skip(3),
     ]);
   }
+}
+
+/// A reusable style and metadata preset for an existing drawing.
+/// Templates do not contain geometry; applying one keeps the selected
+/// drawing's points, text, session ownership, and tool.
+class DrawingTemplate {
+  const DrawingTemplate({
+    required this.id,
+    required this.name,
+    required this.tool,
+    required this.color,
+    required this.width,
+    required this.style,
+    this.metadata = const {},
+  });
+
+  final String id;
+  final String name;
+  final String tool;
+  final int color;
+  final double width;
+  final String style;
+  final Map<String, dynamic> metadata;
+
+  factory DrawingTemplate.fromDrawing(String name, ChartDrawing drawing) =>
+      DrawingTemplate(
+        id: 'template-${DateTime.now().microsecondsSinceEpoch}',
+        name: name,
+        tool: drawing.tool,
+        color: drawing.color,
+        width: drawing.width,
+        style: drawing.style,
+        metadata: _templateMetadata(drawing.original),
+      );
+
+  factory DrawingTemplate.fromJson(Map<String, dynamic> json) {
+    final name = (json['name'] as String? ?? '').trim();
+    final tool = (json['tool'] as String? ?? '').trim();
+    if (name.isEmpty || tool.isEmpty) {
+      throw const FormatException('Invalid drawing template name or tool');
+    }
+    final rawMetadata = json['metadata'];
+    return DrawingTemplate(
+      id: (json['id'] as String? ?? '').trim().isEmpty
+          ? 'template-${DateTime.now().microsecondsSinceEpoch}'
+          : (json['id'] as String).trim(),
+      name: name,
+      tool: tool,
+      color: _templateColor(json['color']),
+      width: ((json['width'] as num?)?.toDouble() ?? 1.5).clamp(1, 6),
+      style: const {'solid', 'dashed', 'dotted'}.contains(json['style'])
+          ? json['style'] as String
+          : 'solid',
+      metadata: rawMetadata is Map
+          ? _copyDrawingMetadata(Map<String, dynamic>.from(rawMetadata))
+          : const {},
+    );
+  }
+
+  Map<String, Object> toJson() => {
+    'id': id,
+    'name': name,
+    'tool': tool,
+    'color': color,
+    'width': width,
+    'style': style,
+    if (metadata.isNotEmpty) 'metadata': _copyDrawingMetadata(metadata),
+  };
+
+  ChartDrawing applyTo(ChartDrawing drawing) => ChartDrawing(
+    drawing.tool,
+    drawing.points,
+    text: drawing.text,
+    color: color,
+    width: width,
+    style: style,
+    locked: drawing.locked,
+    sessionId: drawing.sessionId,
+    original: {
+      ..._drawingMetadataForTemplate(drawing),
+      ..._copyDrawingMetadata(metadata),
+      'color': color,
+      'width': width,
+      'style': style,
+      'lineWidth': width,
+      'lineStyle': style,
+      'templateId': id,
+    },
+  );
+}
+
+Map<String, dynamic> _drawingMetadataForTemplate(ChartDrawing drawing) {
+  final defaults = _copyDrawingMetadata(defaultDrawingMetadata(drawing.tool));
+  final existing = _copyDrawingMetadata(drawing.original);
+  const settingKeys = {
+    'snap45',
+    'showFill',
+    'fillOpacity',
+    'showLevelLabels',
+    'showPriceLabels',
+    'showMidline',
+    'showTrendLine',
+    'extendLeft',
+    'extendRight',
+    'fibOneColor',
+    'fibLevelStyles',
+    'fibLevels',
+    'reverseFib',
+    'fibPercent',
+    'fibLabelAlign',
+    'fibLog',
+    'textColor',
+    'fontSize',
+    'textBold',
+    'textItalic',
+    'visibilityRanges',
+  };
+  return {
+    for (final entry in existing.entries)
+      if (!settingKeys.contains(entry.key)) entry.key: entry.value,
+    ...defaults,
+  };
+}
+
+int _templateColor(dynamic value) {
+  if (value is int) return value;
+  final text = value?.toString().replaceFirst('#', 'ff') ?? '';
+  return int.tryParse(text, radix: 16) ?? 0xff2962ff;
+}
+
+Map<String, dynamic> _copyDrawingMetadata(Map<String, dynamic>? value) {
+  if (value == null) return <String, dynamic>{};
+  return {
+    for (final entry in value.entries)
+      entry.key: _copyDrawingMetadataValue(entry.value),
+  };
+}
+
+dynamic _copyDrawingMetadataValue(dynamic value) => switch (value) {
+  Map() => {
+    for (final entry in value.entries)
+      entry.key.toString(): _copyDrawingMetadataValue(entry.value),
+  },
+  List() => [for (final item in value) _copyDrawingMetadataValue(item)],
+  _ => value,
+};
+
+Map<String, dynamic> _templateMetadata(Map<String, dynamic>? value) {
+  if (value == null) return <String, dynamic>{};
+  const reserved = {
+    'tool',
+    'points',
+    'text',
+    'color',
+    'lineWidth',
+    'lineStyle',
+    'locked',
+    'backtestSessionId',
+    'id',
+    'alertId',
+    'visible',
+    'visibleTimeframes',
+    'visibilityRanges',
+    'textAlign',
+    'textVerticalAlign',
+    'timeframe',
+    'symbol',
+    'templateId',
+  };
+  return _copyDrawingMetadata({
+    for (final entry in value.entries)
+      if (!reserved.contains(entry.key)) entry.key: entry.value,
+  });
 }
 
 List<Map<String, dynamic>> drawingFibSettings(ChartDrawing drawing) {
@@ -457,10 +799,50 @@ List<Map<String, dynamic>> drawingActiveFibLevels(ChartDrawing drawing) =>
         )
         .toList();
 
+/// Validated presentation metadata shared by settings, persistence and painting.
+({int color, double fontSize, bool bold, bool italic}) drawingTextAppearance(
+  ChartDrawing d,
+) {
+  final rawColor = d.original?['textColor'];
+  final rawSize = d.original?['fontSize'];
+  return (
+    color: rawColor is int && rawColor >= 0 && rawColor <= 0xffffffff
+        ? rawColor
+        : d.color,
+    fontSize: rawSize is num && rawSize.isFinite
+        ? rawSize.toDouble().clamp(8, 32)
+        : 12,
+    bold: d.original?['textBold'] == true,
+    italic: d.original?['textItalic'] == true,
+  );
+}
+
+const drawingIntervalGroups = <String, (String, int)>{
+  's': ('Seconds', 59),
+  'm': ('Minutes', 59),
+  'h': ('Hours', 24),
+  'D': ('Days', 366),
+  'W': ('Weeks', 52),
+  'M': ('Months', 12),
+};
+
 bool drawingVisibleOnFrame(ChartDrawing drawing, String frame) {
   if (drawing.original?['visible'] == false) return false;
   final intervals = drawing.original?['visibleTimeframes'];
-  return intervals is! List || intervals.contains(frame);
+  if (intervals is List && !intervals.contains(frame)) return false;
+  if (frame.isEmpty) return true;
+  final definition = drawingIntervalGroups[frame.substring(frame.length - 1)];
+  final ranges = drawing.original?['visibilityRanges'];
+  if (definition == null || ranges is! Map) return true;
+  final range = ranges[definition.$1];
+  if (range is! Map) return true;
+  if (range['enabled'] == false) return false;
+  final amount = int.tryParse(frame.substring(0, frame.length - 1));
+  final low = range['min'], high = range['max'];
+    if (amount == null || low is! int || high is! int || low < 1 || high < low) {
+    return true;
+    }
+  return amount >= low && amount <= high;
 }
 
 double drawingFibPrice(ChartDrawing drawing, num ratio) {

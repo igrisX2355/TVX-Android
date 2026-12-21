@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'markets.dart';
 import 'duka_native.dart';
+import 'timeframe.dart';
 
 List<Candle> readDukaCsv(String csv, String frame) {
   final lines = LineSplitter.split(csv.trim());
@@ -121,39 +122,9 @@ void _appendBar(
   out.add(Candle(t, o, h, l, c, v));
 }
 
-const _frameSeconds = {
-  '15s': 15,
-  '30s': 30,
-  '45s': 45,
-  '1m': 60,
-  '5m': 300,
-  '15m': 900,
-  '30m': 1800,
-  '45m': 2700,
-  '1h': 3600,
-  '2h': 7200,
-  '4h': 14400,
-  '1D': 86400,
-  '1W': 604800,
-};
+int dukaBucket(int time, String f) => timeframeBucket(time, f);
 
-int dukaBucket(int time, String f) {
-  if (f == '1M') {
-    final date = DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true);
-    return DateTime.utc(date.year, date.month).millisecondsSinceEpoch ~/ 1000;
-  }
-  final step = _frameSeconds[f]!;
-  return time - (time + (f == '1W' ? 259200 : 0)) % step;
-}
-
-int _bucketEnd(int time, String frame) {
-  if (frame == '1M') {
-    final date = DateTime.fromMillisecondsSinceEpoch(time * 1000, isUtc: true);
-    return DateTime.utc(date.year, date.month + 1).millisecondsSinceEpoch ~/
-        1000;
-  }
-  return time + _frameSeconds[frame]!;
-}
+int _bucketEnd(int time, String frame) => timeframeEnd(time, frame);
 
 List<Candle> decodeDuka(
   Map<String, dynamic> data,

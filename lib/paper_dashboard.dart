@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'terminal_ui.dart';
+import 'equity_curve.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -692,7 +693,6 @@ class _Summary extends StatefulWidget {
 }
 
 class _SummaryState extends State<_Summary> {
-  int? cursor;
   @override
   Widget build(BuildContext context) {
     final a = widget.account,
@@ -743,9 +743,6 @@ class _SummaryState extends State<_Summary> {
       ('Open fees', _money(a['balance'] + open - equity), _ink),
       ('Exposure', _money(exposure), _ink),
     ];
-    final index = cursor == null
-        ? curve.length - 1
-        : cursor!.clamp(0, math.max(0, curve.length - 1)).toInt();
     return Container(
       decoration: BoxDecoration(
         color: _surface,
@@ -762,10 +759,6 @@ class _SummaryState extends State<_Summary> {
               : c.maxWidth < 280
               ? 2
               : 3;
-          void select(double dx) => setState(
-            () => cursor = ((curve.length - 1) * (dx / c.maxWidth).clamp(0, 1))
-                .round(),
-          );
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -794,32 +787,12 @@ class _SummaryState extends State<_Summary> {
                 ],
               ),
               if (curve.isNotEmpty) ...[
-                GestureDetector(
-                  key: const ValueKey('paper-equity-plot'),
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: (d) => select(d.localPosition.dx),
-                  onHorizontalDragUpdate: (d) => select(d.localPosition.dx),
-                  onTapUp: (e) => select(e.localPosition.dx),
-                  child: RepaintBoundary(
-                    child: CustomPaint(
-                      size: Size(c.maxWidth, 80),
-                      painter: _Curve(
-                        [
-                          for (final point in curve)
-                            (point['equity'] as num).toDouble(),
-                        ],
-                        index,
-                        net >= 0 ? _gain : _loss,
-                      ),
-                    ),
-                  ),
-                ),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    '${_time(curve[index]['time'])} UTC   ${_money(curve[index]['equity'])}',
-                    style: _caption,
-                  ),
+                EquityCurvePlot(
+                  rows: curve,
+                  color: net >= 0 ? _gain : _loss,
+                  caption: (time, equity) =>
+                      _time(time) + ' UTC   ' + _money(equity),
+                  captionStyle: _caption,
                 ),
               ],
               Text(
@@ -858,54 +831,4 @@ class _SummaryState extends State<_Summary> {
       ),
     );
   }
-}
-
-class _Curve extends CustomPainter {
-  _Curve(this.points, this.index, this.color);
-  final List<double> points;
-  final int index;
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final lo = points.reduce(math.min), hi = points.reduce(math.max);
-    Offset at(int i) => Offset(
-      points.length == 1 ? size.width : size.width * i / (points.length - 1),
-      hi == lo
-          ? size.height / 2
-          : 10 + (size.height - 20) * (hi - points[i]) / (hi - lo),
-    );
-    final line = Path()..moveTo(0, at(0).dy);
-    for (var i = 0; i < points.length; i++) {
-      line.lineTo(at(i).dx, at(i).dy);
-    }
-    canvas.drawPath(
-      Path.from(line)
-        ..lineTo(size.width, size.height)
-        ..lineTo(0, size.height)
-        ..close(),
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [color.withValues(alpha: .3), color.withValues(alpha: 0)],
-        ).createShader(Offset.zero & size),
-    );
-    canvas.drawPath(
-      line,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..color = color,
-    );
-    final pt = at(index);
-    canvas.drawLine(
-      Offset(pt.dx, 0),
-      Offset(pt.dx, size.height),
-      Paint()..color = Colors.white30,
-    );
-    canvas.drawCircle(pt, 4, Paint()..color = color);
-  }
-
-  @override
-  bool shouldRepaint(_Curve oldDelegate) => true;
 }

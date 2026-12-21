@@ -20,6 +20,8 @@ import 'chart_tools.dart';
 import 'dukascopy.dart';
 import 'drawing_geometry.dart';
 import 'drawing_settings.dart';
+import 'display_scale.dart';
+import 'frame_timing_trace.dart';
 import 'feeds.dart';
 import 'markets.dart';
 import 'pine.dart';
@@ -31,6 +33,8 @@ import 'trading.dart';
 import 'terminal_ui.dart';
 import 'paper_dashboard.dart';
 import 'duka_go.dart';
+import 'cloud_account.dart';
+import 'tvx_cloud_client.dart';
 import 'economic_calendar.dart';
 import 'timeframe_picker.dart';
 
@@ -101,12 +105,21 @@ class TvxApp extends StatelessWidget {
   final Workspace? store;
   final RowData initial;
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'TVX PRO',
-    debugShowCheckedModeBanner: false,
-    theme: terminalTheme(),
-    home: _Terminal(this),
-  );
+  Widget build(BuildContext context) {
+    final storedRecords = (initial['records'] as Map?)?.cast<String, String>();
+    return FrameTimingTrace(
+      child: DisplayScaleHost(
+        initialScale: parseDisplayScale(storedRecords?[displayScaleRecordKey]),
+        child: MaterialApp(
+          title: 'TVX PRO',
+          debugShowCheckedModeBanner: false,
+          theme: terminalTheme(),
+          builder: (context, child) => ScaledAppViewport(child: child!),
+          home: _Terminal(this),
+        ),
+      ),
+    );
+  }
 }
 
 class _Terminal extends StatefulWidget {
@@ -259,14 +272,11 @@ class _IndicatorPickerState extends State<_IndicatorPicker> {
                   if (results.isEmpty)
                     const ListTile(title: Text('No matching indicators')),
                   for (final d in results)
-                    Container(
-                      decoration: BoxDecoration(
-                        color: selected.contains(d.id)
-                            ? TerminalColors.field
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      margin: const EdgeInsets.only(bottom: 2),
+                    Material(
+                      color: selected.contains(d.id)
+                          ? TerminalColors.field
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(7),
                       child: ListTile(
                         dense: true,
                         minTileHeight: 58,
@@ -411,7 +421,14 @@ Map<String, String> chartRecords(
   };
 }
 
-const _chartStyles = ['Candles', 'Hollow candles', 'Bars', 'Line', 'Area'];
+const _chartStyles = [
+  'Candles',
+  'Hollow candles',
+  'Heikin Ashi',
+  'Bars',
+  'Line',
+  'Area',
+];
 
 class _Pane {
   _Pane(this.m);
@@ -536,6 +553,10 @@ class _Pane {
 
 class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final book = TradingBook();
+  late final TvxCloudClient cloudClient = TvxCloudClient(
+    Uri.parse(tvxApiOrigin),
+    maxResponseBytes: 2 * 1024 * 1024,
+  );
   BinanceLive? _binance;
   late final Map<String, Instrument> catalog;
   final customMarkets = <String, Instrument>{};
@@ -549,6 +570,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final quotes = <String, List<Candle>>{};
   final busy = <String>{}, failed = <String>{}, folded = <String>{};
   final records = <String, String>{};
+  final drawingTemplates = <DrawingTemplate>[];
   List<CalendarEvent> _economicCalendarEvents = const [];
   final Set<String> starredDrawingTools = {};
   Timer? _favoriteSaveTimer;
@@ -845,6 +867,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       ((data['records'] as Map?) ?? const {}).cast<String, String>(),
     );
     records.remove('tv_economic_calendar_base_url_v1');
+    _restoreDrawingTemplates();
     final savedDrawingStars = records['tvx_starred_drawing_tools_v1'];
     if (savedDrawingStars != null) {
       try {
@@ -1002,6 +1025,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    cloudClient.close();
     refresh?.cancel();
     _economicCalendarTimer?.cancel();
     _favoriteSaveTimer?.cancel();
@@ -1309,12 +1333,253 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     save();
   }
 
+  Future<void> cloudAccount() async {
+    final data = <String, Object?>{
+      'version': 1,
+      'charts': [for (final pane in panes) pane.json()],
+      'indicators': {
+        for (final pane in panes)
+          pane.m.key: {
+            'timeframe': pane.frame,
+            'active': pane.activeIndicators.toList(),
+            'inputs': pane.inputs,
+            'hidden': pane.hidden.toList(),
+            'moved': pane.moved.toList(),
+          },
+      },
+      'scripts': Map<String, String>.of(scripts),
+    };
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CloudAccountScreen(
+          client: cloudClient,
+          workspace: data,
+          onRestore: (remote) {
+            if (replay) {
+              throw StateError('Exit backtest replay before restoring charts.');
+            }
+            if (remote['version'] != 1 || remote['charts'] is! List) {
+              throw const FormatException('Unsupported cloud workspace format');
+            }
+            final rawCharts = remote['charts'] as List;
+            if (rawCharts.isEmpty || rawCharts.length > 4) {
+              throw const FormatException(
+                'Cloud workspace has an invalid chart count',
+              );
+            }
+            final restored = [
+              for (final raw in rawCharts)
+                if (raw is Map)
+                  _importPane(Map<String, dynamic>.from(raw), catalog)
+                else
+                  throw const FormatException('Cloud chart data is invalid'),
+            ];
+            final rawScripts = remote['scripts'];
+            if (rawScripts is! Map || rawScripts.length > 200) {
+              throw const FormatException('Cloud Pine library is invalid');
+            }
+            final restoredScripts = <String, String>{};
+            for (final entry in rawScripts.entries) {
+              if (entry.key is! String ||
+                  (entry.key as String).trim().isEmpty ||
+                  entry.key.length > 100 ||
+                  entry.value is! String ||
+                  (entry.value as String).length > 128000 ||
+                  (entry.value as String).contains('\x00')) {
+                throw const FormatException('Cloud Pine script is invalid');
+              }
+              restoredScripts[entry.key as String] = entry.value as String;
+            }
+            change(() {
+              panes
+                ..clear()
+                ..addAll(restored);
+              scripts
+                ..clear()
+                ..addAll(restoredScripts);
+              active = 0;
+              layout = switch (restored.length) {
+                1 => 'Single',
+                2 => 'Side by side',
+                3 => 'Three charts',
+                _ => '2 x 2',
+              };
+            });
+          },
+        ),
+      ),
+    );
+  }
+
   void _toggleDrawingFavorite(String id) {
     if (!starredDrawingTools.add(id)) starredDrawingTools.remove(id);
     records['tvx_starred_drawing_tools_v1'] = jsonEncode(
       starredDrawingTools.toList()..sort(),
     );
     _scheduleFavoriteSave();
+  }
+
+  static const _drawingTemplatesRecord = 'tv_ultra_drawing_templates_v1';
+
+  void _restoreDrawingTemplates() {
+    drawingTemplates.clear();
+    final raw = records[_drawingTemplatesRecord];
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final value = jsonDecode(raw);
+      if (value is! List) throw const FormatException('Invalid templates');
+      final seen = <String>{};
+      for (final item in value) {
+        if (item is! Map) continue;
+        try {
+          final template = DrawingTemplate.fromJson(
+            Map<String, dynamic>.from(item),
+          );
+          if (seen.add(template.id)) drawingTemplates.add(template);
+        } on FormatException {
+          // Ignore one malformed template while preserving the rest.
+        }
+      }
+    } catch (_) {
+      records.remove(_drawingTemplatesRecord);
+    }
+  }
+
+  void _persistDrawingTemplates() {
+    records[_drawingTemplatesRecord] = jsonEncode(
+      drawingTemplates.map((template) => template.toJson()).toList(),
+    );
+  }
+
+  Future<void> _exportDrawingTemplates() async {
+    try {
+      final payload = jsonEncode({
+        'version': 1,
+        'templates': drawingTemplates
+            .map((template) => template.toJson())
+            .toList(),
+      });
+      final name =
+          'tvx-drawing-templates-${DateTime.now().millisecondsSinceEpoch}.json';
+      if (await saveDocument(name, utf8.encode(payload)) && mounted) {
+        message('Drawing templates exported');
+      }
+    } catch (error) {
+      if (mounted) message('Could not export drawing templates. $error');
+    }
+  }
+
+  Future<void> _importDrawingTemplates() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+        withData: true,
+      );
+      if (picked == null || !mounted) return;
+      final bytes = picked.files.single.bytes;
+      if (bytes == null || bytes.length > 1_000_000) {
+        throw const FormatException('Choose a template JSON file under 1 MB.');
+      }
+      final decoded = jsonDecode(utf8.decode(bytes));
+      final raw = decoded is List
+          ? decoded
+          : decoded is Map
+          ? decoded['templates']
+          : null;
+      if (raw is! List) throw const FormatException('Invalid template JSON.');
+      final imported = <DrawingTemplate>[];
+      var skipped = 0;
+      for (final item in raw) {
+        if (item is! Map) continue;
+        try {
+          imported.add(
+            DrawingTemplate.fromJson(Map<String, dynamic>.from(item)),
+          );
+        } catch (_) {
+          skipped++;
+        }
+      }
+      if (!mounted) return;
+      change(() {
+        for (final template in imported) {
+          final index = drawingTemplates.indexWhere(
+            (existing) =>
+                existing.tool == template.tool &&
+                existing.name.toLowerCase() == template.name.toLowerCase(),
+          );
+          if (index >= 0) {
+            drawingTemplates[index] = template;
+          } else {
+            drawingTemplates.add(template);
+          }
+        }
+        _persistDrawingTemplates();
+      });
+      final suffix = imported.length == 1 ? '' : 's';
+      final skippedLabel = skipped == 0 ? '' : ' ($skipped skipped)';
+      message(
+        'Imported ${imported.length} drawing template$suffix$skippedLabel',
+      );
+    } catch (error) {
+      if (mounted) message('Could not import drawing templates. $error');
+    }
+  }
+
+  Future<void> _renameDrawingTemplate(DrawingTemplate template) async {
+    final controller = TextEditingController(text: template.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename drawing template'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 64,
+          decoration: const InputDecoration(labelText: 'Template name'),
+          onSubmitted: (value) => Navigator.pop(ctx, value.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Rename'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || name == null || name.trim().isEmpty) return;
+    final nextName = name.trim();
+    if (drawingTemplates.any(
+      (item) =>
+          item.id != template.id &&
+          item.tool == template.tool &&
+          item.name.toLowerCase() == nextName.toLowerCase(),
+    )) {
+      message('A template with that name already exists for this tool');
+      return;
+    }
+    change(() {
+      final index = drawingTemplates.indexWhere(
+        (item) => item.id == template.id,
+      );
+      if (index < 0) return;
+      drawingTemplates[index] = DrawingTemplate(
+        id: template.id,
+        name: nextName,
+        tool: template.tool,
+        color: template.color,
+        width: template.width,
+        style: template.style,
+        metadata: template.metadata,
+      );
+      _persistDrawingTemplates();
+    });
+    message('Renamed drawing template “$nextName”');
   }
 
   void _scheduleFavoriteSave() {
@@ -2413,9 +2678,57 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     builder: (_, _, _) => _paneContent(i),
   );
 
+  Widget _paneDivider({
+    required bool vertical,
+    required List<(int, int)> swaps,
+  }) {
+    var distance = 0.0;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (_) => distance = 0,
+      onPanUpdate: (details) {
+        distance += vertical ? details.delta.dx : details.delta.dy;
+      },
+      onPanEnd: (_) {
+        if (distance.abs() < 36 || swaps.isEmpty) return;
+        final selected = active;
+        change(() {
+          for (final (firstIndex, secondIndex) in swaps) {
+            final first = panes[firstIndex];
+            panes[firstIndex] = panes[secondIndex];
+            panes[secondIndex] = first;
+            if (active == firstIndex) {
+              active = secondIndex;
+            } else if (active == secondIndex) {
+              active = firstIndex;
+            }
+          }
+        });
+        _refresh();
+      },
+      child: SizedBox(
+        width: vertical ? 18 : double.infinity,
+        height: vertical ? double.infinity : 18,
+        child: Center(
+          child: Container(
+            width: vertical ? 3 : 42,
+            height: vertical ? 42 : 3,
+            decoration: BoxDecoration(
+              color: Colors.white38,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _paneContent(int i) {
     final item = panes[i];
-    final bars = _chartBars(item);
+    final sourceBars = _chartBars(item);
+    final bars = item.style == 'Heikin Ashi'
+        ? heikinAshiBars(sourceBars)
+        : sourceBars;
     final displayFrame = _chartFrame(item);
     final replayId = book.activeReplayId,
         generation = item.replayViewGeneration;
@@ -3113,23 +3426,59 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
             child: replay || choosing
                 ? Row(children: [pane(active)])
                 : switch (layout) {
-                    'Stacked' => Column(children: [pane(0), pane(1)]),
+                    'Stacked' => Column(
+                      children: [
+                        pane(0),
+                        _paneDivider(vertical: false, swaps: [(0, 1)]),
+                        pane(1),
+                      ],
+                    ),
                     'Three charts' => Row(
                       children: [
                         pane(0),
-                        Expanded(child: Column(children: [pane(1), pane(2)])),
+                        _paneDivider(vertical: true, swaps: [(0, 1)]),
+                        Expanded(
+                          child: Column(
+                            children: [
+                              pane(1),
+                              _paneDivider(vertical: false, swaps: [(1, 2)]),
+                              pane(2),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                     '2 x 2' => Column(
                       children: [
-                        for (final i in [0, 2])
-                          Expanded(
-                            child: Row(children: [pane(i), pane(i + 1)]),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              pane(0),
+                              _paneDivider(vertical: true, swaps: [(0, 1)]),
+                              pane(1),
+                            ],
                           ),
+                        ),
+                        _paneDivider(vertical: false, swaps: [(0, 2), (1, 3)]),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              pane(2),
+                              _paneDivider(vertical: true, swaps: [(2, 3)]),
+                              pane(3),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                     _ => Row(
-                      children: [for (int i = 0; i < count; i++) pane(i)],
+                      children: [
+                        for (int i = 0; i < count; i++) ...[
+                          if (i > 0)
+                            _paneDivider(vertical: true, swaps: [(i - 1, i)]),
+                          pane(i),
+                        ],
+                      ],
                     ),
                   },
           ),
@@ -3427,7 +3776,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           () => p.replaceDrawings(p.drawings.where((d) => d.locked).toList()),
         );
       } else {
-        editDrawing(p, p.drawings[index]);
+        editDrawing(p, p.drawings[index], selectResult: true);
       }
       return;
     }
@@ -3469,7 +3818,14 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     'inside_pitchfork' => Icons.fork_right,
     'hline' || 'hray' => Icons.horizontal_rule,
     'vline' => Icons.vertical_align_center,
-    'fib' || 'fib_ext' || 'fib_fan' || 'gann_box' => Icons.stacked_line_chart,
+    'fib' ||
+    'fib_ext' ||
+    'fib_fan' ||
+    'fib_channel' ||
+    'fib_time_zone' ||
+    'gann_box' ||
+    'gann_fan' ||
+    'gann_square' => Icons.stacked_line_chart,
     'rect' || 'triangle' || 'circle' => Icons.crop_square,
     'brush' || 'highlighter' || 'path' => Icons.gesture,
     'text' || 'callout' => Icons.title,
@@ -3563,13 +3919,21 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> editDrawing(_Pane item, ChartDrawing drawing) async {
+  Future<void> editDrawing(
+    _Pane item,
+    ChartDrawing drawing, {
+    bool selectResult = false,
+  }) async {
     play?.cancel();
+    final wasSelected = selectResult || item._selection == drawing;
     var result = await showTerminalSheet<Object>(
       context: context,
       sheetAnimationStyle: _sheetMotion,
       isScrollControlled: true,
       useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.black,
+      shape: const RoundedRectangleBorder(),
       builder: (ctx) => DrawingSettings(
         drawing: drawing,
         frames: timeframesFor(item.m),
@@ -3626,17 +3990,18 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       }
       next.removeAt(index);
     }
-    change(() => item.replaceDrawings(next));
+    change(() {
+      item.replaceDrawings(next);
+      if (wasSelected && result is ChartDrawing && !result.locked) {
+        item.selectedDrawing = next[index];
+      } else if (wasSelected) {
+        item.selectedDrawing = null;
+      }
+    });
   }
 
   Future<void> chartType() async {
-    final style = await options('Chart type', [
-      'Candles',
-      'Hollow candles',
-      'Bars',
-      'Line',
-      'Area',
-    ]);
+    final style = await options('Chart type', _chartStyles);
     if (style != null && mounted) change(() => p.style = style);
   }
 
@@ -5276,6 +5641,23 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> displayScale() async {
+    play?.cancel();
+    await showTerminalSheet<void>(
+      context: context,
+      sheetAnimationStyle: _sheetMotion,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => DisplayScaleSettings(
+        onCommitted: (scale) {
+          records[displayScaleRecordKey] = scale.toString();
+          save();
+        },
+      ),
+    );
+  }
+
   Future<void> pineInputs([_Pane? target]) async {
     final item = target ?? p;
     try {
@@ -5421,23 +5803,27 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         style: TextStyle(fontSize: 25, fontWeight: FontWeight.w600),
       ),
       const SizedBox(height: 24),
-      const Card(
+      Card(
         color: surface,
         child: ListTile(
           contentPadding: EdgeInsets.all(20),
           leading: CustomPaint(size: Size.square(42), painter: TerminalMark()),
-          title: Text(
+          title: const Text(
             'Guest',
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
           ),
-          subtitle: Text('TVX PRO   /   On this device'),
+          subtitle: const Text('TVX PRO   /   On this device'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: cloudAccount,
         ),
       ),
       const SizedBox(height: 24),
       for (final (name, icon, action) in <(String, IconData, VoidCallback)>[
         ('Backtest dashboard', Icons.bar_chart, dashboard),
         ('Market providers', Icons.manage_search, search),
+        ('Interface size', Icons.format_size, displayScale),
         ('Settings & local data', Icons.settings_outlined, backupMenu),
+        ('TVX account & cloud', Icons.cloud_outlined, cloudAccount),
         (
           'TVX Telegram channel',
           Icons.send_rounded,

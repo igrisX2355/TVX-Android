@@ -63,7 +63,8 @@ void main() {
     await t.pumpWidget(
       TvxApp(
         markets,
-        history: (m, f, {int? before}) async => [
+        initial: {'telegramPromptShown': true},
+      history: (m, f, {int? before}) async => [
           for (var i = 0; i < 100; i++)
             Candle(1765500000 + 300 * i, 100, 102, 99, 101, 2),
         ],

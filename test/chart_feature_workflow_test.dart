@@ -37,27 +37,27 @@ void main() {
     t.view.physicalSize = const Size(440, 900);
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
+    final baseInitial = {
+      'telegramPromptShown': true,
+      'watch': ['Dukascopy:xauusd'],
+      'active': 0,
+      'layout': 'Single',
+      'records': {},
+      'panes': [
+        {
+          'key': 'Dukascopy:xauusd',
+          'frame': '1m',
+          'source': defaultPine,
+          'pine': false,
+          'indicators': ['rsi14'],
+        },
+      ],
+    };
     await t.pumpWidget(
       TvxApp(
         markets,
         store: store,
-        initial:
-            initial ??
-            {
-              'watch': ['Dukascopy:xauusd'],
-              'active': 0,
-              'layout': 'Single',
-              'records': {},
-              'panes': [
-                {
-                  'key': 'Dukascopy:xauusd',
-                  'frame': '1m',
-                  'source': defaultPine,
-                  'pine': false,
-                  'indicators': ['rsi14'],
-                },
-              ],
-            },
+        initial: initial ?? baseInitial,
         history: (m, f, {int? before}) async => bars,
       ),
     );
@@ -81,7 +81,7 @@ void main() {
       expect(fractions['plot:RSI 14'], greaterThan(.21));
       expect(store.saved['panes'][0]['paneSizes'], fractions);
       await tap(t, find.byTooltip('Timeframe'));
-      await tap(t, find.byTooltip('Star 5m'));
+      await tap(t, find.byTooltip('Add 5m to favorites'));
       Navigator.pop(t.element(find.text('Timeframe').last));
       await t.pumpAndSettle();
       await tap(t, find.byTooltip('Chart type'));
@@ -160,7 +160,7 @@ void main() {
   );
 
   testWidgets(
-    'measurement tools remain available in Tools and Measurement categories',
+    'measurement tools remain available in Tools and Forecast & Measurement categories',
     (t) async {
       await mount(t);
       await tap(t, find.byTooltip('Drawing tools'));
@@ -168,11 +168,22 @@ void main() {
       expect(find.text('Measure'), findsOneWidget);
       expect(find.text('Price Range'), findsOneWidget);
       expect(find.text('Date Range'), findsOneWidget);
-      await tap(t, find.text('Measurement'));
+      await tap(t, find.text('Forecast & Measurement'));
       expect(find.text('Measure'), findsOneWidget);
       expect(find.text('Price Range'), findsOneWidget);
       expect(find.text('Date Range'), findsOneWidget);
       await t.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('chart type picker enables Heikin Ashi rendering mode', (
+    t,
+  ) async {
+    await mount(t);
+    await tap(t, find.byTooltip('Chart type'));
+    expect(find.text('Heikin Ashi'), findsOneWidget);
+    await tap(t, find.text('Heikin Ashi'));
+    expect(pane(t).style, 'Heikin Ashi');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
 }
