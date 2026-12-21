@@ -538,7 +538,7 @@ extension _MarketScreens on _TerminalState {
         ),
         const SizedBox(height: 8),
         _menuCard(
-          () => go(0),
+          cloudAccount,
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -620,6 +620,19 @@ extension _MarketScreens on _TerminalState {
                 ),
               ],
             ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        _menuCard(
+          cloudAccount,
+          const ListTile(
+            leading: Icon(Icons.cloud_outlined, color: _ink),
+            title: Text('Account & cloud sync', style: TextStyle(color: _ink)),
+            subtitle: Text(
+              'Sign in, create an account, and sync charts',
+              style: TextStyle(color: Colors.white54),
+            ),
+            trailing: Icon(Icons.chevron_right, color: Colors.white54),
           ),
         ),
         const SizedBox(height: 8),
