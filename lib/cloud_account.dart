@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'tvx_cloud_client.dart';
@@ -17,6 +16,10 @@ class CloudAccountScreen extends StatefulWidget {
     required this.workspace,
     required this.onRestore,
     required this.onSessionChanged,
+    required this.onSignedIn,
+    required this.onManualSync,
+    required this.autoSyncEnabled,
+    required this.onAutoSyncChanged,
     required this.avatarStyle,
     required this.onAvatarStyleChanged,
   });
@@ -24,6 +27,10 @@ class CloudAccountScreen extends StatefulWidget {
   final Map<String, Object?> workspace;
   final ValueChanged<Map<String, dynamic>> onRestore;
   final ValueChanged<Map<String, dynamic>?> onSessionChanged;
+  final Future<void> Function() onSignedIn;
+  final Future<void> Function() onManualSync;
+  final bool autoSyncEnabled;
+  final ValueChanged<bool> onAutoSyncChanged;
   final String avatarStyle;
   final ValueChanged<String> onAvatarStyleChanged;
 
@@ -39,7 +46,16 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
   String? accountName, accountEmail, status, linkCode;
   int workspaceRevision = 0;
   Map<String, dynamic>? preview;
+  late bool autoSyncEnabled = widget.autoSyncEnabled;
   bool get signedIn => widget.client.signedIn;
+
+  @override
+  void didUpdateWidget(covariant CloudAccountScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.autoSyncEnabled != widget.autoSyncEnabled) {
+      autoSyncEnabled = widget.autoSyncEnabled;
+    }
+  }
 
   @override
   void initState() {
@@ -114,6 +130,7 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
       accountEmail = user['email'] as String;
     });
     widget.onSessionChanged(user);
+    await widget.onSignedIn();
     await refreshBot();
   });
 
@@ -138,31 +155,8 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
   });
 
   Future<void> syncUpload() => run(() async {
-    final encoded = utf8.encode(jsonEncode(widget.workspace));
-    if (encoded.length > 2 * 1024 * 1024) {
-      throw const FormatException(
-        'Cloud workspace must be smaller than 2 MiB. Remove large drawings or Pine scripts and retry.',
-      );
-    }
-    final remote = await widget.client.workspace();
-    final currentRevision = remote['revision'] as int? ?? 0;
-    if (currentRevision != workspaceRevision) {
-      setState(() {
-        workspaceRevision = currentRevision;
-        status = currentRevision == 0
-            ? 'Cloud workspace is empty. Press Sync now again to upload.'
-            : 'Cloud workspace has revision $currentRevision. Review it before uploading.';
-      });
-      return;
-    }
-    final saved = await widget.client.saveWorkspace(
-      revision: currentRevision,
-      payload: widget.workspace,
-    );
-    setState(() {
-      workspaceRevision = saved['revision'] as int;
-      status = 'Workspace uploaded.';
-    });
+    await widget.onManualSync();
+    if (mounted) setState(() => status = 'Workspace synced.');
   });
 
   Future<void> syncDownload() => run(() async {
@@ -175,6 +169,7 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
       setState(() {
         workspaceRevision = remote['revision'] as int;
         preview = Map<String, dynamic>.from(payload);
+        preview!['summary'] = _workspaceSummary(preview!);
         status =
             'Cloud workspace revision $workspaceRevision is ready for review. Local data was not changed.';
       });
@@ -187,6 +182,42 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
       });
     }
   });
+
+  Map<String, int> _workspaceSummary(Map<String, dynamic> workspace) {
+    final summary = workspace['summary'];
+    if (summary is Map) {
+      int count(String key) =>
+          summary[key] is num ? (summary[key] as num).toInt() : 0;
+      return {
+        'symbols': count('symbols'),
+        'drawings': count('drawings'),
+        'pineScripts': count('pineScripts'),
+        'chartPanes': count('chartPanes'),
+      };
+    }
+    final charts = workspace['charts'] as List? ?? const [];
+    var drawings = 0;
+    final symbols = <String>{};
+    for (final chart in charts.whereType<Map>()) {
+      if (chart['key'] is String) symbols.add(chart['key'] as String);
+      drawings += (chart['drawings'] as List? ?? const []).length;
+      for (final saved in (chart['savedDrawings'] as Map? ?? const {}).values) {
+        if (saved is List) drawings += saved.length;
+      }
+    }
+    for (final keys in (workspace['watchlists'] as Map? ?? const {}).values) {
+      if (keys is List) symbols.addAll(keys.whereType<String>());
+    }
+    symbols.addAll(
+      (workspace['watch'] as List? ?? const []).whereType<String>(),
+    );
+    return {
+      'symbols': symbols.length,
+      'drawings': drawings,
+      'pineScripts': (workspace['scripts'] as Map? ?? const {}).length,
+      'chartPanes': charts.length,
+    };
+  }
 
   Future<void> restoreCloud() async {
     final data = preview;
@@ -347,18 +378,21 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
             style: Theme.of(context).textTheme.titleLarge,
           ),
           SwitchListTile(
-            value: false,
-            onChanged: null,
+            value: autoSyncEnabled,
+            onChanged: (enabled) {
+              setState(() => autoSyncEnabled = enabled);
+              widget.onAutoSyncChanged(enabled);
+            },
             title: const Text('Automatic sync'),
             subtitle: const Text(
-              'Automatic sync is planned but not implemented yet. Use Sync now.',
+              'Watchlists, chart tools and settings, drawings, scripts, and dashboard data merge when you sign in and as you make changes.',
             ),
             activeColor: Theme.of(context).colorScheme.primary,
           ),
           FilledButton.tonalIcon(
             onPressed: busy ? null : syncUpload,
             icon: const Icon(Icons.cloud_upload_outlined),
-            label: const Text('Sync now — upload local'),
+            label: const Text('Sync now — merge workspace'),
           ),
           OutlinedButton.icon(
             onPressed: busy ? null : syncDownload,
@@ -372,9 +406,10 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
                   ListTile(
                     leading: const Icon(Icons.preview_outlined),
                     title: const Text('Cloud workspace preview'),
-                    subtitle: Text(
-                      '${(preview!['charts'] as List? ?? const []).length} chart panes · ${(preview!['drawings'] as List? ?? const []).length} drawings · ${(preview!['scripts'] as Map? ?? const {}).length} Pine scripts',
-                    ),
+                    subtitle: Text(() {
+                      final summary = _workspaceSummary(preview!);
+                      return '${summary['symbols']} symbols · ${summary['chartPanes']} chart panes · ${summary['drawings']} drawings · ${summary['pineScripts']} Pine scripts';
+                    }()),
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),

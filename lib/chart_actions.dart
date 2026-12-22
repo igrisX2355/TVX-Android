@@ -137,6 +137,9 @@ extension _ChartActions on _TerminalState {
                     }
                   }
                   if (!mounted) return;
+                  if (cloudAlert?['id'] is String) {
+                    book.linkCloudAlert(id, cloudAlert!['id'] as String);
+                  }
                   change(() {
                     pane.hideDrawings = false;
                     pane.replaceDrawings([

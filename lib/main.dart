@@ -67,6 +67,20 @@ Future<void> _openExternalLink(String url) async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ErrorWidget.builder = (details) => Material(
+    color: const Color(0xff101318),
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Text(
+          'TVX could not render this screen. Restart the app or contact support.\n${details.exceptionAsString()}',
+          style: const TextStyle(color: Colors.white70),
+          textAlign: TextAlign.center,
+        ),
+      ),
+    ),
+  );
+  runApp(const _StartupApp());
   try {
     final store = await Workspace.open();
     runApp(
@@ -87,6 +101,29 @@ Future<void> main() async {
       ),
     );
   }
+}
+
+class _StartupApp extends StatelessWidget {
+  const _StartupApp();
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'TVX PRO',
+    debugShowCheckedModeBanner: false,
+    theme: terminalTheme(),
+    home: const Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 18),
+            Text('Loading your workspace…'),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class TvxApp extends StatelessWidget {
@@ -116,6 +153,9 @@ class TvxApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           theme: terminalTheme(),
           builder: (context, child) => ScaledAppViewport(child: child!),
+          // Keep initialization/render failures visible instead of presenting
+          // an empty white route on restart.
+          // ignore: deprecated_member_use
           home: _Terminal(this),
         ),
       ),
@@ -553,6 +593,26 @@ class _Pane {
 }
 
 class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
+  static const _autoSyncRecord = 'tvx_cloud_auto_sync_v1';
+  static const _portableCloudRecords = <String>{
+    'tv_theme',
+    'tv_watchlist',
+    'tv_last_symbol_v1',
+    'tv_last_timeframe_v1',
+    'tv_ultra_drawings_v1',
+    'tv_ultra_indicators_v1',
+    'tv_ultra_drawing_templates_v1',
+    'tv_ultra_drawing_defaults_v1',
+    'tv_pine_scripts_v1',
+    'tv_ultra_market_providers_v1',
+    'tv_ultra_chart_appearance_v1',
+    'tv_ultra_chart_layouts_v1',
+    'tv_ultra_chart_quick_access_v1',
+    'tv_ultra_drawing_toolbar_v1',
+    'tv_ultra_keyboard_shortcuts_v1',
+    'tvx_display_scale_v1',
+    'tvx_starred_drawing_tools_v1',
+  };
   Map<String, dynamic>? cloudUser;
   final book = TradingBook();
   late final TvxCloudClient cloudClient = TvxCloudClient(
@@ -572,6 +632,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final quotes = <String, List<Candle>>{};
   final busy = <String>{}, failed = <String>{}, folded = <String>{};
   final records = <String, String>{};
+  bool get autoSyncEnabled => records[_autoSyncRecord] != 'false';
   String get avatarStyle =>
       const [
         'tvx_mark',
@@ -589,6 +650,11 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   int _economicCalendarGeneration = 0;
   final _visitedTabs = <int>{0};
   int tab = 0, active = 0;
+  bool _cloudAlertSyncRunning = false;
+  bool _cloudWorkspaceSyncRunning = false;
+  bool _cloudWorkspaceSyncScheduled = false;
+  bool _cloudWorkspaceSyncRequestedAgain = false;
+  String? _lastCloudWorkspaceFingerprint;
   int symbolDirection = 1;
   String layout = 'Single', category = 'Overview';
   static const layouts = {
@@ -812,26 +878,27 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(
-      cloudClient
-          .restoreSession()
-          .then((_) {
-            if (mounted) setState(() => cloudUser = cloudClient.user);
-          })
-          .catchError((Object error) {
-            debugPrint('TVX session restore failed: $error');
-          }),
-    );
     final data = widget.app.initial;
     _telegramPromptShown = data['telegramPromptShown'] == true;
     catalog = {for (final m in widget.app.markets) m.key: m};
-    for (final raw in data['customMarkets'] ?? const []) {
+    for (final raw
+        in data['customMarkets'] is List
+            ? data['customMarkets'] as List
+            : const []) {
       final m = Instrument.fromJson(raw);
       if (m != null && !catalog.containsKey(m.key)) {
         catalog[m.key] = customMarkets[m.key] = m;
       }
     }
-    scripts.addAll(Map<String, String>.from(data['scripts'] ?? {}));
+    if (data['scripts'] is Map) {
+      scripts.addAll(
+        (data['scripts'] as Map).map(
+          (key, value) =>
+              MapEntry(key.toString(), value is String ? value : ''),
+        ),
+      );
+      scripts.removeWhere((_, source) => source.isEmpty);
+    }
     overview = [
       for (final key in [
         'Dukascopy:usa500idxusd',
@@ -846,14 +913,15 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         if (catalog[key] case final market?) _primaryFeed(market),
       ...widget.app.markets.where((m) => m.provider == 'Dukascopy').take(4),
     ];
-    watchlists[listName] = data['watch'] == null
+    watchlists[listName] = data['watch'] is! List
         ? overview.take(8).map((m) => m.key).toSet()
         : (data['watch'] as List)
               .cast<String>()
               .where(catalog.containsKey)
               .toSet();
-    for (final e in (data['watchlists'] as Map? ?? {}).entries) {
-      watchlists[e.key] = (e.value as List)
+    for (final e in (data['watchlists'] as Map? ?? const {}).entries) {
+      if (e.key is! String || e.value is! List) continue;
+      watchlists[e.key as String] = (e.value as List)
           .cast<String>()
           .where(catalog.containsKey)
           .toSet();
@@ -871,21 +939,47 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ..addAll(primary);
     }
     if (watchlists.containsKey(data['listName'])) listName = data['listName'];
-    savedLayouts.addAll(Map<String, RowData>.from(data['savedLayouts'] ?? {}));
-    panes = [
-      for (final i in [3, 0, 4, 5]) _Pane(overview[i]),
-    ];
-    if (data['panes'] != null) {
-      layout = data['layout'];
-      active = data['active'];
-      for (final (i, v) in (data['panes'] as List).indexed) {
-        if (i >= panes.length) break;
-        _restorePaneState(panes[i], Map<String, dynamic>.from(v));
+    if (data['savedLayouts'] is Map) {
+      for (final entry in (data['savedLayouts'] as Map).entries) {
+        if (entry.key is String && entry.value is Map) {
+          savedLayouts[entry.key as String] = Map<String, dynamic>.from(
+            entry.value as Map,
+          );
+        }
       }
     }
-    records.addAll(
-      ((data['records'] as Map?) ?? const {}).cast<String, String>(),
-    );
+    final savedPanes = data['panes'] is List
+        ? (data['panes'] as List)
+              .whereType<Map>()
+              .take(4)
+              .map((pane) => Map<String, dynamic>.from(pane))
+              .toList()
+        : <Map<String, dynamic>>[];
+    panes = savedPanes.isEmpty
+        ? [_Pane(overview.first)]
+        : [
+            for (final saved in savedPanes)
+              _Pane(catalog[saved['key']] ?? overview.first),
+          ];
+    if (savedPanes.isNotEmpty) {
+      final savedLayout = data['layout'];
+      layout = layouts.containsKey(savedLayout) ? savedLayout : 'Single';
+      active = data['active'] is int
+          ? (data['active'] as int).clamp(0, panes.length - 1)
+          : 0;
+      for (final (i, pane) in savedPanes.indexed) {
+        try {
+          _restorePaneState(panes[i], pane);
+        } catch (error) {
+          debugPrint('Ignoring invalid saved chart pane $i: $error');
+        }
+      }
+    }
+    for (final entry in (data['records'] as Map? ?? const {}).entries) {
+      if (entry.key is String && entry.value is String) {
+        records[entry.key as String] = entry.value as String;
+      }
+    }
     records.remove('tv_economic_calendar_base_url_v1');
     _restoreDrawingTemplates();
     final savedDrawingStars = records['tvx_starred_drawing_tools_v1'];
@@ -904,8 +998,12 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       records['tv_economic_calendar_currencies_v1']?.split(','),
     );
     records.remove('tv_economic_calendar_country_v1');
-    if (data['book'] != null) {
-      book.restore(data['book']);
+    if (data['book'] is Map) {
+      try {
+        book.restore(Map<String, dynamic>.from(data['book'] as Map));
+      } catch (error) {
+        debugPrint('Ignoring invalid saved trading workspace: $error');
+      }
       _restoredPositions.addAll(
         _accounts.map((entry) => entry.$1['id'] as String),
       );
@@ -1022,10 +1120,36 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
     _refresh();
     refresh = Timer.periodic(const Duration(seconds: 30), (_) => _refresh());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_restoreCloudSession());
+    });
     if (!_telegramPromptShown) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showTelegramWelcome();
       });
+    }
+  }
+
+  Future<void> _restoreCloudSession() async {
+    try {
+      await cloudClient.restoreSession();
+      if (!mounted) return;
+      setState(() => cloudUser = cloudClient.user);
+      if (cloudClient.signedIn && autoSyncEnabled) {
+        try {
+          await _syncCloudAlerts();
+        } catch (error) {
+          debugPrint('TVX startup alert sync failed: $error');
+        }
+        if (!mounted) return;
+        try {
+          await _syncCloudWorkspace();
+        } catch (error) {
+          debugPrint('TVX startup workspace sync failed: $error');
+        }
+      }
+    } catch (error) {
+      debugPrint('TVX session restore failed: $error');
     }
   }
 
@@ -1229,6 +1353,498 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     save();
   }
 
+  Future<void> _syncCloudAlerts() async {
+    if (!autoSyncEnabled ||
+        _cloudAlertSyncRunning ||
+        !cloudClient.signedIn ||
+        !mounted) {
+      return;
+    }
+    _cloudAlertSyncRunning = true;
+    try {
+      var remote = await cloudClient.alerts();
+      if (!mounted) return;
+      final localPending = [
+        for (final account in book.paper)
+          for (final action in account['priceActions'] as List? ?? const [])
+            if (action['kind'] == 'alert' &&
+                action['status'] == 'pending' &&
+                action['cloudAlertId'] == null)
+              (account, action),
+      ];
+      for (final (account, action) in localPending) {
+        final market = _accountMarket(account);
+        if (market == null || market.provider != 'Dukascopy') continue;
+        final direction = action['above'] == true ? 'above' : 'below';
+        final price = (action['price'] as num).toDouble();
+        final existing = remote.where((alert) {
+          final remotePrice = alert['target_price'];
+          return alert['market_id'] == market.key &&
+              alert['direction'] == direction &&
+              remotePrice is num &&
+              remotePrice.toDouble() == price;
+        }).firstOrNull;
+        if (existing != null && existing['id'] is String) {
+          action['cloudAlertId'] = existing['id'];
+          continue;
+        }
+        final result = await cloudClient.createAlert(
+          instrument: market.key,
+          position: direction,
+          price: price,
+          symbol: market.symbol,
+          note: 'Synced from TVX Android',
+        );
+        action['cloudAlertId'] = result['id'];
+      }
+      if (localPending.isNotEmpty) remote = await cloudClient.alerts();
+      final remoteIds = remote
+          .map((alert) => alert['id'])
+          .whereType<String>()
+          .toSet();
+      for (final alert in remote) {
+        final id = alert['id'];
+        final marketId = alert['market_id'];
+        final symbol = alert['symbol'];
+        final direction = alert['direction'];
+        final price = alert['target_price'];
+        if (id is! String ||
+            marketId is! String ||
+            symbol is! String ||
+            direction is! String ||
+            price is! num) {
+          continue;
+        }
+        final market = catalog[marketId];
+        if (market == null || market.provider != 'Dukascopy') continue;
+        final action = book.addCloudAlert(
+          market: market,
+          id: id,
+          price: price.toDouble(),
+          above: direction == 'above',
+          createdAt: alert['created_at'] is String
+              ? DateTime.tryParse(
+                      alert['created_at'] as String,
+                    )?.toUtc().toIso8601String() ??
+                    DateTime.now().toUtc().toIso8601String()
+              : DateTime.now().toUtc().toIso8601String(),
+        );
+        if (action != null) _ensureCloudAlertDrawing(market, action);
+        final localAction = book.paper
+            .expand((account) => account['priceActions'] as List? ?? const [])
+            .where((candidate) => candidate['cloudAlertId'] == id)
+            .firstOrNull;
+        if (localAction != null) {
+          localAction['price'] = price.toDouble();
+          localAction['above'] = direction == 'above';
+          localAction['status'] = 'pending';
+          for (final pane in panes) {
+            final index = pane.drawings.indexWhere(
+              (drawing) => drawing.original?['alertId'] == localAction['id'],
+            );
+            if (index >= 0) {
+              final drawing = pane.drawings[index];
+              pane.drawings[index] = ChartDrawing(
+                'hline',
+                [
+                  if (drawing.points.isNotEmpty)
+                    ChartPoint(drawing.points.first.time, price.toDouble())
+                  else
+                    ChartPoint(0, price.toDouble()),
+                ],
+                style: 'dotted',
+                color: drawing.original?['alertStatus'] == 'triggered'
+                    ? 0xff8a9099
+                    : 0xffffc857,
+                original: {...?drawing.original, 'cloudAlertId': id},
+              );
+            }
+          }
+        }
+      }
+      for (final account in book.paper) {
+        final actions = account['priceActions'] as List? ?? const [];
+        for (final action in [...actions]) {
+          if (action['cloudAlertId'] is String &&
+              !remoteIds.contains(action['cloudAlertId'])) {
+            for (final pane in panes) {
+              pane.replaceDrawings([
+                for (final drawing in pane.drawings)
+                  if (drawing.original?['alertId'] != action['id']) drawing,
+              ]);
+            }
+            book.removeAction(account, action);
+          }
+        }
+      }
+      save();
+      if (mounted) setState(() {});
+    } catch (error) {
+      if (mounted) message('Could not sync cloud alerts: $error');
+    } finally {
+      _cloudAlertSyncRunning = false;
+    }
+  }
+
+  Map<String, dynamic> _mergeCloudWorkspace(
+    Map<String, dynamic> local,
+    Map<String, dynamic> cloud,
+  ) {
+    final localCharts = (local['charts'] as List? ?? const [])
+        .whereType<Map>()
+        .map((chart) => Map<String, dynamic>.from(chart))
+        .toList();
+    final cloudCharts = (cloud['charts'] as List? ?? const [])
+        .whereType<Map>()
+        .map((chart) => Map<String, dynamic>.from(chart))
+        .toList();
+    final mergedCharts = <Map<String, dynamic>>[];
+    for (final cloudChart in cloudCharts) {
+      final key = cloudChart['key'];
+      final localChart = localCharts
+          .where((chart) => chart['key'] == key)
+          .firstOrNull;
+      if (localChart == null) {
+        mergedCharts.add(cloudChart);
+        continue;
+      }
+      final merged = <String, dynamic>{...cloudChart, ...localChart};
+      List<Map<String, dynamic>> union(List? first, List? second) {
+        final seen = <String>{};
+        final output = <Map<String, dynamic>>[];
+        for (final raw in [...?first, ...?second]) {
+          if (raw is! Map) continue;
+          final item = Map<String, dynamic>.from(raw);
+          final id = item['id'];
+          final signature = id is String ? 'id:$id' : jsonEncode(item);
+          if (seen.add(signature)) output.add(item);
+        }
+        return output;
+      }
+
+      List<Map<String, dynamic>> sharedDrawings(List? values) => [
+        for (final drawing in union(values, null))
+          if (drawing['alert'] != true && drawing['alertStatus'] == null)
+            drawing,
+      ];
+
+      merged['drawings'] = sharedDrawings([
+        ...?cloudChart['drawings'] as List?,
+        ...?localChart['drawings'] as List?,
+      ]);
+      for (final key in [
+        'indicators',
+        'hidden',
+        'movedStudies',
+        'disabledQt',
+        'starredFrames',
+        'starredStyles',
+      ]) {
+        final values = <Object?>[
+          ...?cloudChart[key] as List?,
+          ...?localChart[key] as List?,
+        ];
+        merged[key] = values.toSet().toList();
+      }
+      for (final key in ['studyInputs', 'scales', 'comparisonSymbols']) {
+        merged[key] = {
+          ...Map<String, dynamic>.from(cloudChart[key] as Map? ?? const {}),
+          ...Map<String, dynamic>.from(localChart[key] as Map? ?? const {}),
+        };
+      }
+      final cloudSaved = cloudChart['savedDrawings'] as Map? ?? const {};
+      final localSaved = localChart['savedDrawings'] as Map? ?? const {};
+      merged['savedDrawings'] = {
+        for (final symbol in {...cloudSaved.keys, ...localSaved.keys})
+          symbol: sharedDrawings([
+            ...?cloudSaved[symbol] as List?,
+            ...?localSaved[symbol] as List?,
+          ]),
+      };
+      mergedCharts.add(merged);
+      localCharts.remove(localChart);
+    }
+    mergedCharts.addAll(localCharts);
+    final scripts = <String, dynamic>{
+      ...Map<String, dynamic>.from(cloud['scripts'] as Map? ?? const {}),
+      ...Map<String, dynamic>.from(local['scripts'] as Map? ?? const {}),
+    };
+    final indicators = <String, dynamic>{
+      ...Map<String, dynamic>.from(cloud['indicators'] as Map? ?? const {}),
+      ...Map<String, dynamic>.from(local['indicators'] as Map? ?? const {}),
+    };
+    final cloudLists = Map<String, dynamic>.from(
+      cloud['watchlists'] as Map? ?? const {},
+    );
+    final localLists = Map<String, dynamic>.from(
+      local['watchlists'] as Map? ?? const {},
+    );
+    final watchlists = <String, List<String>>{};
+    for (final name in {...cloudLists.keys, ...localLists.keys}) {
+      watchlists[name] = {
+        ...((cloudLists[name] as List? ?? const []).whereType<String>()),
+        ...((localLists[name] as List? ?? const []).whereType<String>()),
+      }.toList();
+    }
+    final custom = <String, dynamic>{
+      for (final market in cloud['customMarkets'] as List? ?? const [])
+        if (market is Map &&
+            market['provider'] is String &&
+            market['id'] is String)
+          '${market['provider']}:${market['id']}': market,
+      for (final market in local['customMarkets'] as List? ?? const [])
+        if (market is Map &&
+            market['provider'] is String &&
+            market['id'] is String)
+          '${market['provider']}:${market['id']}': market,
+    };
+    final records = <String, dynamic>{
+      for (final entry in [
+        ...Map<String, dynamic>.from(
+          cloud['records'] as Map? ?? const {},
+        ).entries,
+        ...Map<String, dynamic>.from(
+          local['records'] as Map? ?? const {},
+        ).entries,
+      ])
+        if (_portableCloudRecords.contains(entry.key) && entry.value is String)
+          entry.key: entry.value,
+    };
+    final savedLayouts = <String, dynamic>{
+      ...Map<String, dynamic>.from(cloud['savedLayouts'] as Map? ?? const {}),
+      ...Map<String, dynamic>.from(local['savedLayouts'] as Map? ?? const {}),
+    };
+    List<dynamic> unionRows(List? fromCloud, List? fromLocal) {
+      final rows = <dynamic>[];
+      final ids = <String>{};
+      for (final row in [...?fromCloud, ...?fromLocal]) {
+        if (row is! Map) continue;
+        final id = row['id'];
+        if (id is String && !ids.add(id)) {
+          final index = rows.indexWhere(
+            (item) => item is Map && item['id'] == id,
+          );
+          if (index >= 0) rows[index] = row;
+        } else {
+          rows.add(row);
+        }
+      }
+      return rows;
+    }
+
+    final cloudBook = cloud['book'] as Map? ?? const {};
+    final localBook = local['book'] as Map? ?? const {};
+    dynamic withoutCandleData(dynamic value) {
+      if (value is List) {
+        return value.map(withoutCandleData).toList();
+      }
+      if (value is Map) {
+        return {
+          for (final entry in value.entries)
+            if (entry.key is String &&
+                !const {
+                  'bars',
+                  'reviewBars',
+                  'replayData',
+                  'replayCheckpoints',
+                  'chartState',
+                  'nativeDrawings',
+                }.contains(entry.key))
+              entry.key as String: withoutCandleData(entry.value),
+        };
+      }
+      return value;
+    }
+
+    final book = {
+      ...Map<String, dynamic>.from(cloudBook),
+      ...Map<String, dynamic>.from(localBook),
+      'paper': unionRows(
+        cloudBook['paper'] as List?,
+        localBook['paper'] as List?,
+      ).map(withoutCandleData).toList(),
+      'sessions': unionRows(
+        cloudBook['sessions'] as List?,
+        localBook['sessions'] as List?,
+      ).map(withoutCandleData).toList(),
+    };
+    final result = {
+      'version': 1,
+      'charts': mergedCharts,
+      'scripts': scripts,
+      'indicators': indicators,
+      'watchlists': watchlists,
+      'watch': watchlists[local['listName'] ?? cloud['listName']] ?? const [],
+      'listName': local['listName'] ?? cloud['listName'] ?? 'Watchlist',
+      'customMarkets': custom.values.toList(),
+      'savedLayouts': savedLayouts,
+      'records': records,
+      'book': book,
+    };
+    result['summary'] = _cloudWorkspaceSummary(result);
+    return result;
+  }
+
+  Future<void> _syncCloudWorkspace({bool manual = false}) async {
+    if ((!manual && !autoSyncEnabled) ||
+        !cloudClient.signedIn ||
+        !mounted ||
+        replay) {
+      return;
+    }
+    if (_cloudWorkspaceSyncRunning) {
+      if (!manual) _cloudWorkspaceSyncRequestedAgain = true;
+      return;
+    }
+    _cloudWorkspaceSyncRunning = true;
+    final local = <String, dynamic>{
+      'version': 1,
+      'charts': [for (final pane in panes) pane.json()],
+      'watchlists': watchlists.map(
+        (name, keys) => MapEntry(name, keys.toList()),
+      ),
+      'watch': pinned.toList(),
+      'listName': listName,
+      'customMarkets': customMarkets.values
+          .map((market) => market.toJson())
+          .toList(),
+      'savedLayouts': savedLayouts,
+      'records': records,
+      'book': book.toWorkspaceJson(),
+      'indicators': {
+        for (final pane in panes)
+          pane.m.key: {
+            'timeframe': pane.frame,
+            'active': pane.activeIndicators.toList(),
+            'inputs': pane.inputs,
+            'hidden': pane.hidden.toList(),
+            'moved': pane.moved.toList(),
+          },
+      },
+      'scripts': Map<String, String>.of(scripts),
+    };
+    local['summary'] = _cloudWorkspaceSummary(local);
+    final localFingerprint = jsonEncode(local);
+    if (!manual && localFingerprint == _lastCloudWorkspaceFingerprint) {
+      return;
+    }
+    try {
+      final remote = await cloudClient.workspace();
+      final revision = remote['revision'] as int? ?? 0;
+      final payload = remote['payload'] is Map
+          ? Map<String, dynamic>.from(remote['payload'] as Map)
+          : <String, dynamic>{};
+      var merged = _mergeCloudWorkspace(local, payload);
+      final bytes = utf8.encode(jsonEncode(merged));
+      if (bytes.length > 2 * 1024 * 1024) {
+        message(
+          'Combined cloud workspace exceeds 2 MiB; nothing was uploaded.',
+        );
+        return;
+      }
+      final digest = jsonEncode(merged);
+      if (digest != jsonEncode(payload)) {
+        try {
+          await cloudClient.saveWorkspace(revision: revision, payload: merged);
+        } on TvxCloudException catch (error) {
+          if (error.statusCode != 409) rethrow;
+          final latest = await cloudClient.workspace();
+          final latestRevision = latest['revision'] as int? ?? 0;
+          final latestPayload = latest['payload'] is Map
+              ? Map<String, dynamic>.from(latest['payload'] as Map)
+              : <String, dynamic>{};
+          merged = _mergeCloudWorkspace(local, latestPayload);
+          await cloudClient.saveWorkspace(
+            revision: latestRevision,
+            payload: merged,
+          );
+        }
+      }
+      _lastCloudWorkspaceFingerprint = localFingerprint;
+    } catch (error) {
+      debugPrint('TVX cloud workspace sync failed: $error');
+      if (manual) rethrow;
+    } finally {
+      _cloudWorkspaceSyncRunning = false;
+      if (_cloudWorkspaceSyncRequestedAgain) {
+        _cloudWorkspaceSyncRequestedAgain = false;
+        _scheduleCloudWorkspaceSync();
+      }
+    }
+  }
+
+  Map<String, int> _cloudWorkspaceSummary(Map<String, dynamic> workspace) {
+    final charts = workspace['charts'] as List? ?? const [];
+    var drawings = 0;
+    for (final chart in charts.whereType<Map>()) {
+      drawings += (chart['drawings'] as List? ?? const []).length;
+      for (final list in (chart['savedDrawings'] as Map? ?? const {}).values) {
+        if (list is List) drawings += list.length;
+      }
+    }
+    final watchlists = workspace['watchlists'] as Map? ?? const {};
+    final symbols = <String>{
+      for (final keys in watchlists.values)
+        if (keys is List) ...keys.whereType<String>(),
+      ...(workspace['watch'] as List? ?? const []).whereType<String>(),
+      for (final chart in charts.whereType<Map>())
+        if (chart['key'] is String) chart['key'] as String,
+    };
+    final scripts = workspace['scripts'] as Map? ?? const {};
+    return {
+      'symbols': symbols.length,
+      'drawings': drawings,
+      'pineScripts': scripts.length,
+      'chartPanes': charts.length,
+    };
+  }
+
+  void _scheduleCloudWorkspaceSync() {
+    if (_cloudWorkspaceSyncRunning) {
+      _cloudWorkspaceSyncRequestedAgain = true;
+      return;
+    }
+    if (!autoSyncEnabled ||
+        _cloudWorkspaceSyncScheduled ||
+        !cloudClient.signedIn ||
+        replay) {
+      return;
+    }
+    _cloudWorkspaceSyncScheduled = true;
+    Future<void>.delayed(const Duration(seconds: 2), () async {
+      _cloudWorkspaceSyncScheduled = false;
+      if (!mounted || !autoSyncEnabled || !cloudClient.signedIn || replay)
+        return;
+      await _syncCloudWorkspace();
+    });
+  }
+
+  void _ensureCloudAlertDrawing(Instrument market, RowData action) {
+    final pane = panes.where((item) => item.m.key == market.key).firstOrNull;
+    if (pane == null ||
+        pane.drawings.any(
+          (drawing) => drawing.original?['alertId'] == action['id'],
+        )) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final price = (action['price'] as num).toDouble();
+    pane.replaceDrawings([
+      ...pane.drawings,
+      ChartDrawing(
+        'hline',
+        [ChartPoint(now, price)],
+        color: 0xffffc857,
+        style: 'dotted',
+        original: {
+          'alert': true,
+          'alertId': action['id'],
+          'cloudAlertId': action['cloudAlertId'],
+        },
+      ),
+    ]);
+  }
+
   void _captureReplay() {
     if (!replay || book.activeReplayId == null) return;
     final id = book.activeReplayId!;
@@ -1338,6 +1954,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
             },
         })
         .catchError((Object e) => message('Could not save workspace. $e'));
+    _scheduleCloudWorkspaceSync();
   }
 
   void _showTelegramWelcome() {
@@ -1454,6 +2071,24 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           onSessionChanged: (user) {
             if (mounted) setState(() => cloudUser = user);
           },
+          onSignedIn: () async {
+            if (!autoSyncEnabled) return;
+            await _syncCloudAlerts();
+            await _syncCloudWorkspace();
+          },
+          onManualSync: () async {
+            await _syncCloudWorkspace(manual: true);
+          },
+          autoSyncEnabled: autoSyncEnabled,
+          onAutoSyncChanged: (enabled) {
+            change(() {
+              records[_autoSyncRecord] = enabled ? 'true' : 'false';
+            });
+            if (enabled && cloudClient.signedIn) {
+              unawaited(_syncCloudAlerts());
+              unawaited(_syncCloudWorkspace());
+            }
+          },
         ),
       ),
     );
@@ -1513,6 +2148,16 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
               subtitle: Text(
                 '${account['label']} · ${action['timeframe']} · ${isReplay ? 'Replay' : 'Paper'} · ${action['status']}',
               ),
+              onTap: action['kind'] == 'alert' && !isReplay
+                  ? () {
+                      final market = _accountMarket(account);
+                      if (market == null) {
+                        message('Instrument unavailable');
+                        return;
+                      }
+                      open(market, frame: account['timeframe'] as String?);
+                    }
+                  : null,
               trailing: IconButton(
                 tooltip: 'Delete',
                 icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
@@ -1523,7 +2168,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                       final drawing = pane.drawings
                           .where((d) => d.original?['alertId'] == id)
                           .firstOrNull;
-                      final cloudId = drawing?.original?['cloudAlertId'];
+                      final cloudId =
+                          action['cloudAlertId'] ??
+                          drawing?.original?['cloudAlertId'];
                       if (cloudId is String && cloudClient.signedIn) {
                         unawaited(
                           cloudClient.deleteAlert(cloudId).catchError((
@@ -2591,7 +3238,54 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ..savedDrawings = prev.savedDrawings
         ..drawings = prev.savedDrawings[m.key] ?? [];
     });
+    _restoreCloudAlertDrawings(m);
     go(1);
+  }
+
+  void _restoreCloudAlertDrawings(Instrument market) {
+    final pane = p;
+    final activeAlerts = [
+      for (final account in book.paper)
+        if (_accountMarket(account)?.key == market.key)
+          for (final action in account['priceActions'] as List? ?? const [])
+            if (action['kind'] == 'alert' && action['status'] == 'pending')
+              action,
+    ];
+    final activeIds = activeAlerts.map((action) => action['id']).toSet();
+    pane.replaceDrawings([
+      for (final drawing in pane.drawings)
+        if (drawing.original?['alert'] != true ||
+            activeIds.contains(drawing.original?['alertId']))
+          drawing,
+    ]);
+    for (final action in activeAlerts) {
+      final alertId = action['id'];
+      if (pane.drawings.any(
+        (drawing) => drawing.original?['alertId'] == alertId,
+      )) {
+        continue;
+      }
+      final price = (action['price'] as num).toDouble();
+      final startTime = DateTime.tryParse(action['createdAt'] as String? ?? '');
+      final start = startTime == null
+          ? DateTime.now().millisecondsSinceEpoch ~/ 1000
+          : startTime.millisecondsSinceEpoch ~/ 1000;
+      pane.replaceDrawings([
+        ...pane.drawings,
+        ChartDrawing(
+          'hline',
+          [ChartPoint(start, price)],
+          color: 0xffffc857,
+          style: 'dotted',
+          original: {
+            'alert': true,
+            'alertId': alertId,
+            if (action['cloudAlertId'] is String)
+              'cloudAlertId': action['cloudAlertId'],
+          },
+        ),
+      ]);
+    }
   }
 
   Future<void> search() async {

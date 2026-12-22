@@ -692,9 +692,71 @@ class TradingBook extends ChangeNotifier {
     notifyListeners();
   }
 
+  RowData? addCloudAlert({
+    required Instrument market,
+    required String id,
+    required double price,
+    required bool above,
+    required String createdAt,
+  }) {
+    final existing = paper
+        .expand((account) => account['priceActions'] as List? ?? const [])
+        .where((action) => action['cloudAlertId'] == id)
+        .firstOrNull;
+    if (existing != null) return existing as RowData;
+    var account = paper
+        .where(
+          (candidate) =>
+              candidate['symbol'] == market.symbol &&
+              candidate['marketSource']?['pair'] == market.id &&
+              candidate['dataProvider'] == providerId(market),
+        )
+        .firstOrNull;
+    if (account == null) {
+      account = _create(
+        market,
+        '1m',
+        const Candle(0, 1, 1, 1, 1, 0),
+        100000,
+        'Paper ${market.symbol} 1m',
+      );
+      paper.add(account);
+    }
+    final action = <String, dynamic>{
+      'id': id,
+      'cloudAlertId': id,
+      'kind': 'alert',
+      'side': 'long',
+      'price': price,
+      'quantity': 1.0,
+      'status': 'pending',
+      'createdAt': createdAt,
+      'above': above,
+      'entryBar': <String, dynamic>{'time': 0, 'low': price, 'high': price},
+    };
+    final actions = account.putIfAbsent('priceActions', () => <RowData>[]);
+    (actions as List).add(action);
+    notifyListeners();
+    return action;
+  }
+
+  void linkCloudAlert(String localId, String cloudId) {
+    for (final account in paper) {
+      final action = (account['priceActions'] as List? ?? const [])
+          .where((candidate) => candidate['id'] == localId)
+          .firstOrNull;
+      if (action != null && action['kind'] == 'alert') {
+        action['cloudAlertId'] = cloudId;
+        notifyListeners();
+        return;
+      }
+    }
+  }
+
   void _triggerActions(RowData s, Candle b, bool replay) {
     for (final action in s['priceActions'] as List? ?? const []) {
       if (action['status'] != 'pending') continue;
+      if (action['cloudAlertId'] is String) continue;
       final ref = action['entryBar'];
       if (b.time < ref['time']) continue;
       final same = b.time == ref['time'];

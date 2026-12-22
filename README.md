@@ -43,7 +43,7 @@ See [BUILDING.md](BUILDING.md) for Android setup and build instructions.
 
 ## TVX cloud account (in progress)
 
-Guest mode remains the default. The optional account screen is under Menu and provides account creation/login, an on-demand Telegram bot link code, and a manual upload/check-cloud flow. Cloud snapshots include serialized user drawings, chart-scoped active indicator settings, and named Pine scripts; paper ledgers and replay sessions are excluded. Sync is currently manual and upload is deliberately blocked when a cloud revision already exists: merge and validated import are not implemented yet, so this avoids overwriting another device's work. Set the API origin for a build with `--dart-define=TVX_API_ORIGIN=https://your-api.example.com`; the committed default is a non-production placeholder.
+Guest mode remains the default. The optional account screen is under Menu and provides account creation/login, an on-demand Telegram bot link code, and an automatic cloud workspace sync option. The workspace merges watchlists, chart tools/settings, drawings, scripts, and dashboard metadata without syncing candle history or replacing the live chart during background sync. “Review and import” is an explicit chart restore action. Set the API origin for a build with `--dart-define=TVX_API_ORIGIN=https://your-api.example.com`; the committed default is a non-production placeholder.
 
 <p align="center"><strong>Manifested By Your Buddy 🤪</strong></p>
 <p align="center"><a href="https://t.me/ecoute_prj">Join the TVX Telegram channel 📣</a></p>

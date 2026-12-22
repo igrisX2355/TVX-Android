@@ -150,6 +150,8 @@ const Set<String> _recordKeys = <String>{
   'tv_ultra_chart_quick_access_v1',
   'tv_ultra_drawing_toolbar_v1',
   'tv_ultra_keyboard_shortcuts_v1',
+  'tvx_display_scale_v1',
+  'tvx_starred_drawing_tools_v1',
 };
 
 const List<String> _sessionRequiredFields = <String>[
@@ -1571,9 +1573,18 @@ void _validatePriceActions(Object? value) {
         'above',
         'entryBar',
       ],
-      const ['filledAt', 'fillPrice', 'triggeredAt', 'announced'],
+      const [
+        'filledAt',
+        'fillPrice',
+        'triggeredAt',
+        'announced',
+        'cloudAlertId',
+      ],
     );
     final id = _text(item['id'], 'price action id', 1024);
+    if (item.containsKey('cloudAlertId')) {
+      _text(item['cloudAlertId'], 'cloud alert id', 1024);
+    }
     if (!ids.add(id)) _invalid('Duplicate price action id');
     _choice(item['kind'], 'price action kind', const [
       'limit',

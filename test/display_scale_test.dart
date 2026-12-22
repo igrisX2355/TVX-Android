@@ -5,6 +5,40 @@ import 'package:tvx_pro/main.dart';
 import 'package:tvx_pro/markets.dart';
 
 void main() {
+  testWidgets('restart with cloud auto-sync state still renders terminal', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(400, 800);
+    addTearDown(t.view.reset);
+    final markets = (await t.runAsync(loadMarkets))!;
+    await t.pumpWidget(
+      TvxApp(
+        markets,
+        initial: {
+          'telegramPromptShown': true,
+          'layout': 'Single',
+          'active': 12,
+          'panes': [
+            {'key': 'Dukascopy:eurusd', 'drawings': []},
+          ],
+          'watch': ['Dukascopy:eurusd'],
+          'watchlists': {
+            'Watchlist': ['Dukascopy:eurusd'],
+          },
+          'scripts': {'My Script': 'plot(close)'},
+          'records': {'tvx_cloud_auto_sync_v1': 'true'},
+          'book': {'paper': [], 'sessions': []},
+        },
+        history: (_, _, {int? before}) async => const [],
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Menu'), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('terminal restores scale and exposes settings in the live Menu', (
     t,
   ) async {
