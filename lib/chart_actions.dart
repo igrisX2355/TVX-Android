@@ -127,6 +127,7 @@ extension _ChartActions on _TerminalState {
                             ? 'above'
                             : 'below',
                         price: price,
+                        decimals: pane.m.decimals,
                         symbol: pane.m.symbol,
                         note: 'Chart alert ${pane.m.symbol} ${pane.frame}',
                       );
