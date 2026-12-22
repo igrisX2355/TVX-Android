@@ -165,6 +165,10 @@ class TvxCloudClient {
     await _request('DELETE', '/api/alerts/${Uri.encodeComponent(id)}');
   }
 
+  Future<void> clearAlerts() async {
+    await _request('DELETE', '/api/alerts');
+  }
+
   Future<Map<String, dynamic>> workspace() async =>
       _object(await _request('GET', '/api/workspace'));
 

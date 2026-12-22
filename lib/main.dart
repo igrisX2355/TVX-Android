@@ -1473,6 +1473,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         left.$2['createdAt'] as String? ?? '',
       ),
     );
+    final hasAlerts =
+        cloudClient.signedIn || rows.any((row) => row.$2['kind'] == 'alert');
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -1486,6 +1488,15 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           style: TextStyle(color: TerminalColors.muted),
         ),
         const SizedBox(height: 16),
+        if (hasAlerts)
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.delete_sweep_outlined),
+              label: const Text('Clear all alerts'),
+              onPressed: _confirmClearAllAlerts,
+            ),
+          ),
         if (rows.isEmpty)
           const Card(child: ListTile(title: Text('No alerts or orders yet'))),
         for (final (account, action, isReplay) in rows)
@@ -1541,6 +1552,48 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           ),
       ],
     );
+  }
+
+  Future<void> _confirmClearAllAlerts() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear all alerts?'),
+        content: Text(
+          cloudClient.signedIn
+              ? 'This permanently removes all alerts from this app and your TVX account on the server. Orders and positions are not affected.'
+              : 'This removes all alerts from this app, including replay alerts. Orders and positions are not affected.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep alerts'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Clear all'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      if (cloudClient.signedIn) await cloudClient.clearAlerts();
+      book.clearAllAlerts();
+      for (final pane in panes) {
+        pane.replaceDrawings([
+          for (final drawing in pane.drawings)
+            if (drawing.original?['alert'] != true) drawing,
+        ]);
+      }
+      save();
+      if (mounted) {
+        setState(() {});
+        message('All alerts cleared');
+      }
+    } catch (error) {
+      if (mounted) message('Could not clear all alerts: $error');
+    }
   }
 
   void _toggleDrawingFavorite(String id) {

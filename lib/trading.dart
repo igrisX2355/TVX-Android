@@ -683,6 +683,15 @@ class TradingBook extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clearAllAlerts() {
+    for (final account in [...paper, ...sessions]) {
+      (account['priceActions'] as List? ?? const []).removeWhere(
+        (action) => action['kind'] == 'alert',
+      );
+    }
+    notifyListeners();
+  }
+
   void _triggerActions(RowData s, Candle b, bool replay) {
     for (final action in s['priceActions'] as List? ?? const []) {
       if (action['status'] != 'pending') continue;
