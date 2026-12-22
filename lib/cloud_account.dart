@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'tvx_cloud_client.dart';
+import 'account_avatar.dart';
 
 const tvxApiOrigin = String.fromEnvironment(
   'TVX_API_ORIGIN',
@@ -15,10 +16,16 @@ class CloudAccountScreen extends StatefulWidget {
     required this.client,
     required this.workspace,
     required this.onRestore,
+    required this.onSessionChanged,
+    required this.avatarStyle,
+    required this.onAvatarStyleChanged,
   });
   final TvxCloudClient client;
   final Map<String, Object?> workspace;
   final ValueChanged<Map<String, dynamic>> onRestore;
+  final ValueChanged<Map<String, dynamic>?> onSessionChanged;
+  final String avatarStyle;
+  final ValueChanged<String> onAvatarStyleChanged;
 
   @override
   State<CloudAccountScreen> createState() => _CloudAccountScreenState();
@@ -50,6 +57,7 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
         accountName = user['name'] as String?;
         accountEmail = user['email'] as String?;
       });
+      widget.onSessionChanged(user);
       await refreshBot();
     } catch (error) {
       if (mounted) setState(() => status = _message(error));
@@ -105,6 +113,7 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
       accountName = user['name'] as String;
       accountEmail = user['email'] as String;
     });
+    widget.onSessionChanged(user);
     await refreshBot();
   });
 
@@ -274,7 +283,10 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
         ] else ...[
           Card(
             child: ListTile(
-              leading: const CircleAvatar(child: Icon(Icons.person_outline)),
+              leading: AccountAvatar(
+                style: widget.avatarStyle,
+                name: accountName,
+              ),
               title: Text(accountName ?? 'Signed in'),
               subtitle: Text(accountEmail ?? ''),
               trailing: TextButton(
@@ -287,10 +299,47 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
                           accountName = null;
                           linkCode = null;
                         });
+                        widget.onSessionChanged(null);
                       }),
                 child: const Text('Sign out'),
               ),
             ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.face_outlined),
+            title: const Text('Account avatar'),
+            subtitle: const Text('Choose how your account appears in TVX'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final selected = await showModalBottomSheet<String>(
+                context: context,
+                builder: (ctx) => SafeArea(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final item in const [
+                        ('tvx_mark', 'TVX mark'),
+                        ('initials', 'Initials'),
+                        ('person', 'Person icon'),
+                      ])
+                        ListTile(
+                          leading: AccountAvatar(
+                            style: item.$1,
+                            name: accountName,
+                            radius: 18,
+                          ),
+                          title: Text(item.$2),
+                          trailing: widget.avatarStyle == item.$1
+                              ? const Icon(Icons.check)
+                              : null,
+                          onTap: () => Navigator.pop(ctx, item.$1),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+              if (selected != null) widget.onAvatarStyleChanged(selected);
+            },
           ),
           const SizedBox(height: 20),
           Text(

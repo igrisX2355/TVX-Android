@@ -2316,7 +2316,11 @@ class _Plot extends CustomPainter {
       final a = d.points.first,
           px = at(a.time),
           py = y(a.price),
-          color = Color(d.color);
+          color =
+              d.original?['alert'] == true &&
+                  d.original?['alertStatus'] == 'triggered'
+              ? const Color(0xff8a9099)
+              : Color(d.color);
       if (d.tool.endsWith('_position') && d.points.length >= 3) {
         final stop = d.points[1], target = d.points[2], right = at(target.time);
         fill(

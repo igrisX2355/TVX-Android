@@ -34,6 +34,7 @@ import 'terminal_ui.dart';
 import 'paper_dashboard.dart';
 import 'duka_go.dart';
 import 'cloud_account.dart';
+import 'account_avatar.dart';
 import 'tvx_cloud_client.dart';
 import 'economic_calendar.dart';
 import 'timeframe_picker.dart';
@@ -552,6 +553,7 @@ class _Pane {
 }
 
 class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
+  Map<String, dynamic>? cloudUser;
   final book = TradingBook();
   late final TvxCloudClient cloudClient = TvxCloudClient(
     Uri.parse(tvxApiOrigin),
@@ -570,6 +572,14 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final quotes = <String, List<Candle>>{};
   final busy = <String>{}, failed = <String>{}, folded = <String>{};
   final records = <String, String>{};
+  String get avatarStyle =>
+      const [
+        'tvx_mark',
+        'initials',
+        'person',
+      ].contains(records['tvx_avatar_style_v1'])
+      ? records['tvx_avatar_style_v1']!
+      : 'tvx_mark';
   final drawingTemplates = <DrawingTemplate>[];
   List<CalendarEvent> _economicCalendarEvents = const [];
   final Set<String> starredDrawingTools = {};
@@ -802,6 +812,16 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(
+      cloudClient
+          .restoreSession()
+          .then((_) {
+            if (mounted) setState(() => cloudUser = cloudClient.user);
+          })
+          .catchError((Object error) {
+            debugPrint('TVX session restore failed: $error');
+          }),
+    );
     final data = widget.app.initial;
     _telegramPromptShown = data['telegramPromptShown'] == true;
     catalog = {for (final m in widget.app.markets) m.key: m};
@@ -1177,6 +1197,26 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   void _bookChanged() {
     for (final account in [...book.paper, ...book.sessions]) {
       for (final action in account['priceActions'] as List? ?? const []) {
+        if (action['kind'] == 'alert' && action['status'] == 'triggered') {
+          for (final pane in panes) {
+            for (var index = 0; index < pane.drawings.length; index++) {
+              final drawing = pane.drawings[index];
+              if (drawing.original?['alertId'] == action['id'] &&
+                  drawing.original?['alertStatus'] != 'triggered') {
+                pane.drawings[index] = ChartDrawing(
+                  drawing.tool,
+                  drawing.points,
+                  text: drawing.text,
+                  color: 0xff8a9099,
+                  width: drawing.width,
+                  style: drawing.style,
+                  locked: drawing.locked,
+                  original: {...?drawing.original, 'alertStatus': 'triggered'},
+                );
+              }
+            }
+          }
+        }
         if (action['status'] == 'triggered' && action['announced'] != true) {
           action['announced'] = true;
           final text = 'Alert: ${account['symbol']} at ${action['price']}';
@@ -1354,6 +1394,11 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         builder: (_) => CloudAccountScreen(
           client: cloudClient,
           workspace: data,
+          avatarStyle: avatarStyle,
+          onAvatarStyleChanged: (style) {
+            setState(() => records['tvx_avatar_style_v1'] = style);
+            save();
+          },
           onRestore: (remote) {
             if (replay) {
               throw StateError('Exit backtest replay before restoring charts.');
@@ -1406,8 +1451,95 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
               };
             });
           },
+          onSessionChanged: (user) {
+            if (mounted) setState(() => cloudUser = user);
+          },
         ),
       ),
+    );
+  }
+
+  Widget alertsOrders() {
+    final accounts = [...book.paper, ...book.sessions];
+    final rows = <(RowData, RowData, bool)>[];
+    for (final account in accounts) {
+      final isReplay = book.sessions.contains(account);
+      for (final action in account['priceActions'] as List? ?? const []) {
+        rows.add((account, action, isReplay));
+      }
+    }
+    rows.sort(
+      (left, right) => (right.$2['createdAt'] as String? ?? '').compareTo(
+        left.$2['createdAt'] as String? ?? '',
+      ),
+    );
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text(
+          'Alerts & Orders',
+          style: TextStyle(fontSize: 25, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Paper and replay items · active and history',
+          style: TextStyle(color: TerminalColors.muted),
+        ),
+        const SizedBox(height: 16),
+        if (rows.isEmpty)
+          const Card(child: ListTile(title: Text('No alerts or orders yet'))),
+        for (final (account, action, isReplay) in rows)
+          Card(
+            child: ListTile(
+              leading: Icon(
+                action['kind'] == 'alert'
+                    ? Icons.notifications_outlined
+                    : Icons.receipt_long_outlined,
+              ),
+              title: Text(
+                '${action['kind']} · ${account['symbol']} @ ${action['price']}',
+              ),
+              subtitle: Text(
+                '${account['label']} · ${action['timeframe']} · ${isReplay ? 'Replay' : 'Paper'} · ${action['status']}',
+              ),
+              trailing: IconButton(
+                tooltip: 'Delete',
+                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                onPressed: () {
+                  final id = action['id'];
+                  if (action['kind'] == 'alert') {
+                    for (final pane in panes) {
+                      final drawing = pane.drawings
+                          .where((d) => d.original?['alertId'] == id)
+                          .firstOrNull;
+                      final cloudId = drawing?.original?['cloudAlertId'];
+                      if (cloudId is String && cloudClient.signedIn) {
+                        unawaited(
+                          cloudClient.deleteAlert(cloudId).catchError((
+                            Object error,
+                          ) {
+                            message('Could not delete cloud alert: $error');
+                          }),
+                        );
+                      }
+                      pane.replaceDrawings([
+                        for (final d in pane.drawings)
+                          if (d.original?['alertId'] != id) d,
+                      ]);
+                    }
+                  }
+                  try {
+                    book.removeAction(account, action);
+                    save();
+                    if (mounted) setState(() {});
+                  } catch (error) {
+                    message('$error');
+                  }
+                },
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -2594,7 +2726,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           index: tab,
           sizing: StackFit.expand,
           children: [
-            for (var index = 0; index < 4; index++)
+            for (var index = 0; index < 5; index++)
               TickerMode(
                 enabled: index == tab,
                 child: Offstage(
@@ -2606,6 +2738,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                             0 => marketScreen(false),
                             1 => terminal(wide),
                             2 => marketScreen(true),
+                            3 => alertsOrders(),
                             _ => guestMenu(),
                           },
                   ),
@@ -2629,6 +2762,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                       'Watchlist',
                       'Chart',
                       'Explore',
+                      'Alerts',
                       'Menu',
                     ].indexed)
                       Expanded(
@@ -5807,22 +5941,25 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         color: surface,
         child: ListTile(
           contentPadding: EdgeInsets.all(20),
-          leading: CustomPaint(size: Size.square(42), painter: TerminalMark()),
-          title: const Text(
-            'Guest',
+          leading: AccountAvatar(
+            style: avatarStyle,
+            name: cloudUser?['name'] as String?,
+            radius: 21,
+          ),
+          title: Text(
+            cloudUser?['name'] as String? ?? 'Guest',
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
           ),
-          subtitle: const Text('TVX PRO   /   On this device'),
+          subtitle: Text(
+            cloudUser?['email'] as String? ?? 'TVX PRO   /   On this device',
+          ),
           trailing: const Icon(Icons.chevron_right),
           onTap: cloudAccount,
         ),
       ),
-      const SizedBox(height: 24),
       for (final (name, icon, action) in <(String, IconData, VoidCallback)>[
         ('Backtest dashboard', Icons.bar_chart, dashboard),
         ('Market providers', Icons.manage_search, search),
-        ('Interface size', Icons.format_size, displayScale),
-        ('Settings & local data', Icons.settings_outlined, backupMenu),
         ('TVX account & cloud', Icons.cloud_outlined, cloudAccount),
         (
           'TVX Telegram channel',
@@ -5836,6 +5973,18 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: action,
         ),
+      ListTile(
+        leading: const Icon(Icons.settings_outlined),
+        title: const Text('Settings & local data'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: backupMenu,
+      ),
+      ListTile(
+        leading: const Icon(Icons.format_size),
+        title: const Text('Interface size'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: displayScale,
+      ),
       const SizedBox(height: 20),
       const Center(
         child: Text(

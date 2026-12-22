@@ -103,10 +103,10 @@ extension _ChartActions on _TerminalState {
         enabled ? () => _priceOrder(pane, price) : null,
       ),
       (
-        'Add alert on $symbol at $level',
+        'Add one-time alert on $symbol at $level',
         Icons.add_alert_outlined,
         enabled
-            ? () {
+            ? () async {
                 try {
                   final id = book.schedule(
                     pane.m,
@@ -116,6 +116,27 @@ extension _ChartActions on _TerminalState {
                     kind: 'alert',
                     price: price,
                   );
+                  Map<String, dynamic>? cloudAlert;
+                  if (!replay &&
+                      cloudClient.signedIn &&
+                      pane.m.provider == 'Dukascopy') {
+                    try {
+                      cloudAlert = await cloudClient.createAlert(
+                        instrument: pane.m.key,
+                        position: price >= visible(pane).last.close
+                            ? 'above'
+                            : 'below',
+                        price: price,
+                        symbol: pane.m.symbol,
+                        note: 'Chart alert ${pane.m.symbol} ${pane.frame}',
+                      );
+                    } catch (error) {
+                      message(
+                        'Local alert added; cloud registration failed: $error',
+                      );
+                    }
+                  }
+                  if (!mounted) return;
                   change(() {
                     pane.hideDrawings = false;
                     pane.replaceDrawings([
@@ -124,13 +145,15 @@ extension _ChartActions on _TerminalState {
                         'hline',
                         [ChartPoint(bar.time, price)],
                         style: 'dotted',
-                        original: {'alert': true, 'alertId': id},
+                        original: {
+                          'alert': true,
+                          'alertId': id,
+                          if (cloudAlert?['id'] is String)
+                            'cloudAlertId': cloudAlert!['id'],
+                        },
                       ),
                     ]);
                   });
-                  message(
-                    'Alert added at $level. Monitored while the app is active.',
-                  );
                 } catch (e) {
                   message('$e');
                 }
@@ -316,6 +339,21 @@ extension _ChartActions on _TerminalState {
           action['status'] == 'pending' && !book.reviewing
               ? () {
                   book.cancelAction(pane.m, pane.frame, replay, action['id']);
+                  final drawing = pane.drawings
+                      .where((d) => d.original?['alertId'] == action['id'])
+                      .firstOrNull;
+                  final cloudId = drawing?.original?['cloudAlertId'];
+                  if (cloudId is String && cloudClient.signedIn) {
+                    unawaited(
+                      cloudClient.deleteAlert(cloudId).catchError((
+                        Object error,
+                      ) {
+                        message(
+                          'Local alert cancelled; cloud cancellation failed: $error',
+                        );
+                      }),
+                    );
+                  }
                   change(
                     () => pane.replaceDrawings([
                       for (final d in pane.drawings)

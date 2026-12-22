@@ -673,6 +673,16 @@ class TradingBook extends ChangeNotifier {
     }
   }
 
+  void removeAction(RowData account, RowData action) {
+    if (sessions.contains(account) && reviewing) {
+      throw StateError(
+        'Return to the latest saved bar before deleting replay history.',
+      );
+    }
+    (account['priceActions'] as List? ?? const []).remove(action);
+    notifyListeners();
+  }
+
   void _triggerActions(RowData s, Candle b, bool replay) {
     for (final action in s['priceActions'] as List? ?? const []) {
       if (action['status'] != 'pending') continue;
@@ -689,6 +699,7 @@ class TradingBook extends ChangeNotifier {
       if (above ? high < price : low > price) continue;
       if (action['kind'] == 'alert') {
         action.addAll({'status': 'triggered', 'triggeredAt': _utc(b.time)});
+        notifyListeners();
         continue;
       }
       // Respect gaps: stops can slip; limits can improve but never worsen.

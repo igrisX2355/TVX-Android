@@ -543,15 +543,12 @@ extension _MarketScreens on _TerminalState {
             padding: const EdgeInsets.all(16),
             child: Column(
               children: [
-                const Row(
+                Row(
                   children: [
-                    CircleAvatar(
+                    AccountAvatar(
+                      style: avatarStyle,
+                      name: cloudUser?['name'] as String?,
                       radius: 24,
-                      backgroundColor: Color(0xff243653),
-                      child: Text(
-                        'G',
-                        style: TextStyle(fontSize: 24, color: Colors.white),
-                      ),
                     ),
                     SizedBox(width: 16),
                     Expanded(
@@ -559,7 +556,7 @@ extension _MarketScreens on _TerminalState {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Guest',
+                            cloudUser?['name'] as String? ?? 'Guest',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -567,7 +564,7 @@ extension _MarketScreens on _TerminalState {
                             ),
                           ),
                           Text(
-                            'On this device',
+                            cloudUser?['email'] as String? ?? 'On this device',
                             style: TextStyle(
                               fontSize: 12,
                               color: Colors.white54,

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 
 /// Cloud API adapter for the Android app; independent of Flutter and local replay.
 /// Tokens stay in memory. Supply an HTTPS origin, without an /api suffix.
@@ -30,6 +31,30 @@ class TvxCloudClient {
       throw ArgumentError('Timeout and response limit must be positive');
     }
     _httpClientFactory = httpClientFactory ?? HttpClient.new;
+  }
+
+  static const _sessionChannel = MethodChannel('tvx/session');
+  Map<String, dynamic>? _user;
+  Map<String, dynamic>? get user => _user;
+
+  Future<void> restoreSession() async {
+    final generation = _sessionGeneration;
+    final saved = await _sessionChannel.invokeMethod<String>('readToken');
+    if (_closed ||
+        generation != _sessionGeneration ||
+        saved == null ||
+        saved.isEmpty)
+      return;
+    _token = saved;
+    try {
+      _user = await me();
+    } catch (_) {
+      if (_token == saved) {
+        _token = null;
+        _user = null;
+        await _sessionChannel.invokeMethod<void>('clearToken');
+      }
+    }
   }
 
   final Uri origin;
@@ -64,6 +89,8 @@ class TvxCloudClient {
   ) async {
     final generation = ++_sessionGeneration;
     _token = null;
+    _user = null;
+    await _sessionChannel.invokeMethod<void>('clearToken');
     final result = _object(
       await _request('POST', '/api/auth/$operation', body: body, public: true),
     );
@@ -81,6 +108,8 @@ class TvxCloudClient {
       throw StateError('Authentication superseded');
     }
     _token = token;
+    _user = user;
+    await _sessionChannel.invokeMethod<void>('writeToken', token);
     return user;
   }
 
@@ -91,7 +120,9 @@ class TvxCloudClient {
   Future<void> logout() async {
     final token = _token;
     _token = null;
+    _user = null;
     _sessionGeneration++;
+    await _sessionChannel.invokeMethod<void>('clearToken');
     if (token != null) {
       await _request('POST', '/api/auth/logout', explicitToken: token);
     }
@@ -183,7 +214,9 @@ class TvxCloudClient {
         final response = await request.close();
         if (response.statusCode == 401 && !public && _token == token) {
           _token = null;
+          _user = null;
           _sessionGeneration++;
+          unawaited(_sessionChannel.invokeMethod<void>('clearToken'));
         }
         final bytes = <int>[];
         await for (final chunk in response) {
@@ -208,6 +241,7 @@ class TvxCloudClient {
   void close() {
     _closed = true;
     _token = null;
+    _user = null;
     _sessionGeneration++;
     for (final request in _requests) {
       request.close(force: true);
