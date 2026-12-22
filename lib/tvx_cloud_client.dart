@@ -136,15 +136,12 @@ class TvxCloudClient {
     required String instrument,
     required String position,
     required double price,
-    int decimals = 8,
     String? symbol,
     String? note,
   }) async {
     if (!const ['above', 'below'].contains(position) ||
         !price.isFinite ||
         price <= 0 ||
-        decimals < 0 ||
-        decimals > 10 ||
         instrument.trim().isEmpty) {
       throw ArgumentError('Invalid alert rule');
     }
@@ -156,7 +153,6 @@ class TvxCloudClient {
           'instrument': instrument,
           'position': position,
           'price': price,
-          'price_decimals': decimals,
           if (symbol != null && symbol.trim().isNotEmpty) 'symbol': symbol,
           if (note != null) 'note': note,
         },
