@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'markets.dart';
@@ -428,6 +429,69 @@ const _sectorDefaults = <String, dynamic>{
   'fillOpacity': .12,
 };
 
+const drawingDefaultsKey = 'tv_ultra_drawing_defaults_v1';
+
+class DrawingDefaults {
+  DrawingDefaults(String? raw) {
+    if (raw == null) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        record.addAll(decoded);
+        final saved = record['tools'];
+        if (saved is Map<String, dynamic>) tools.addAll(saved);
+      }
+    } on FormatException {
+      return;
+    }
+  }
+
+  final record = <String, dynamic>{};
+  final tools = <String, dynamic>{};
+  static const keys = {
+    'lineOpacity', 'borderWidth', 'borderOpacity', 'borderStyle', 'showBorder',
+    'borderColor', 'stopColor', 'targetColor', 'fillColor', 'compactStats',
+    'alwaysShowStats', 'showStats', 'arrowStart', 'arrowEnd',
+    'snap45', 'showFill', 'fillOpacity', 'showLevelLabels', 'showPriceLabels',
+    'showMidline', 'showTrendLine', 'extendLeft', 'extendRight', 'fibOneColor',
+    'fibLevelStyles', 'fibLevels', 'reverseFib', 'fibPercent', 'fibLabelAlign',
+    'fibLog', 'textColor', 'fontSize', 'textBold', 'textItalic', 'textAlign',
+    'textVerticalAlign', 'visibilityRanges', 'visibleTimeframes', 'visible',
+  };
+
+  String save(ChartDrawing drawing) {
+    tools[drawing.tool] = {
+      'color': drawing.color, 'width': drawing.width, 'style': drawing.style,
+      for (final entry in (drawing.original ?? const <String,dynamic>{}).entries)
+        if (keys.contains(entry.key)) entry.key: _copyDrawingMetadataValue(entry.value),
+    };
+    return encode();
+  }
+
+  String reset(String tool) {
+    tools.remove(tool);
+    return encode();
+  }
+
+  String encode() => jsonEncode({...record, 'tools': tools});
+
+  ChartDrawing apply(ChartDrawing drawing) {
+    final saved = tools[drawing.tool];
+    if (saved is! Map || saved['color'] is! int || saved['width'] is! num ||
+        !(saved['width'] as num).isFinite ||
+        !const {'solid','dashed','dotted'}.contains(saved['style'])) return drawing;
+    return ChartDrawing(drawing.tool, drawing.points, text: drawing.text,
+      color: saved['color'], width: (saved['width'] as num).toDouble().clamp(1, 6),
+      style: saved['style'], locked: drawing.locked, sessionId: drawing.sessionId,
+      original: {
+        ...?drawing.original,
+        for (final key in keys)
+          if (saved.containsKey(key)) key: _copyDrawingMetadataValue(saved[key]),
+      },
+    );
+  }
+}
+
 class ChartDrawing {
   const ChartDrawing(
     this.tool,
@@ -491,11 +555,13 @@ class ChartDrawing {
     'symbol': symbol,
     'timeframe': original?['timeframe'] ?? frame,
     'color': '#${(color & 0xffffff).toRadixString(16).padLeft(6, '0')}',
+    if (original?['textColor'] case final int textColor)
+      'textColor': '#${(textColor & 0xffffff).toRadixString(16).padLeft(6, '0')}',
     'lineWidth': width,
     'lineStyle': style,
     'visible': original?['visible'] ?? true,
     if (sessionId != null) 'backtestSessionId': sessionId,
-  };
+  }..remove('visibilityRanges');
   final int? _color;
   int get color => _color ?? defaultDrawingColor(tool);
   final double width;
@@ -561,6 +627,7 @@ class ChartDrawing {
   );
 
   factory ChartDrawing.fromWindowsJson(Map<String, dynamic> json) {
+    if (json['textColor'] is String) json = {...json, 'textColor': _templateColor(json['textColor'])};
     final drawing = ChartDrawing.fromJson(json);
     if ((drawing.tool != 'long_position' && drawing.tool != 'short_position') ||
         drawing.points.length < 3) {

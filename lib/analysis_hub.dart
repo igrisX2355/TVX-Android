@@ -589,18 +589,20 @@ extension _MobileHub on _TerminalState {
           index < 0 ||
           index >= size ||
           rows is! List ||
-          rows.length != panes.length) {
+          rows.length < size || rows.length > 4) {
         throw const FormatException('Invalid chart layout');
       }
       for (final v in rows) {
-        next.add(_importPane(v, catalog));
+        final pane = _nativePane(v, catalog);
+        _restoreCloudAlertDrawings(pane.m, target: pane);
+        next.add(pane);
       }
     } catch (error) {
       message('Could not open "$name". $error');
       return;
     }
     change(() {
-      panes.setAll(0, next);
+      panes..clear()..addAll(next);
       layout = nextLayout;
       active = index;
     });

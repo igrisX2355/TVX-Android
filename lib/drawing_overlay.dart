@@ -126,7 +126,7 @@ class _DrawingGuide extends StatelessWidget {
 
 extension _DrawingOverlay on _TerminalState {
   Widget _drawingOverlay(_Pane pane, ChartDrawing d) {
-    void update(ChartDrawing? next) {
+    void update(ChartDrawing? next, {bool remember = false}) {
       if (!mounted ||
           pane != p ||
           pane.selectedDrawing != d ||
@@ -135,6 +135,7 @@ extension _DrawingOverlay on _TerminalState {
         return;
       }
       change(() {
+        if (remember && next != null) _rememberStyle(next);
         pane.replaceDrawings([
           for (final current in pane.drawings)
             if (current != d) current else if (next != null) next,
@@ -167,6 +168,7 @@ extension _DrawingOverlay on _TerminalState {
                   if (snap != null) 'snap45': snap,
                 },
         ),
+        remember: true,
       );
     }
 
@@ -182,6 +184,7 @@ extension _DrawingOverlay on _TerminalState {
       }
       final next = template.applyTo(current);
       change(() {
+        _rememberStyle(next);
         pane.replaceDrawings([
           for (final drawing in pane.drawings)
             if (drawing != current) drawing else next,
@@ -308,6 +311,10 @@ extension _DrawingOverlay on _TerminalState {
           .toList(growable: false);
       final actions = <_Action>[
         ('Save current as template', Icons.save_outlined, saveTemplate),
+        ('Reset tool defaults', Icons.restore, () {
+          change(() => records[drawingDefaultsKey] = _toolDefaults.reset(d.tool));
+          message('Factory settings restored for new drawings');
+        }),
         (
           'Import templates',
           Icons.file_upload_outlined,

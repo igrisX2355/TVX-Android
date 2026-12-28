@@ -300,6 +300,7 @@ class PricePane extends StatefulWidget {
     this.crosshair = false,
     this.magnet = false,
     this.drawingTool,
+    this.drawingDefaults,
     this.snap45 = false,
     this.study,
     this.onQtAction,
@@ -338,6 +339,7 @@ class PricePane extends StatefulWidget {
   final List<ChartEventMarker> events;
   final ValueChanged<ChartEventMarker>? onEventTap;
   final String? drawingTool;
+  final DrawingDefaults? drawingDefaults;
   final bool snap45;
   @override
   State<PricePane> createState() => _PricePaneState();
@@ -755,7 +757,8 @@ class _PricePaneState extends State<PricePane>
             ),
           );
         }
-        placement = ChartDrawing(tool, provisional);
+        final previewDrawing = ChartDrawing(tool, provisional);
+        placement = widget.drawingDefaults?.apply(previewDrawing) ?? previewDrawing;
       }
       final painter = _Plot(
         widget,
@@ -777,11 +780,15 @@ class _PricePaneState extends State<PricePane>
       );
       void finish() {
         if (draft.isEmpty || tool == null) return;
-        final defaults = ChartDrawing(tool, draft);
+        final factoryDrawing = ChartDrawing(tool, draft);
+        final defaults = widget.drawingDefaults?.apply(factoryDrawing) ?? factoryDrawing;
         final d = guided && widget.snap45 && supportsDrawing45(tool)
             ? ChartDrawing(
                 tool,
                 draft,
+                color: defaults.color,
+                width: defaults.width,
+                style: defaults.style,
                 original: {...?defaults.original, 'snap45': true},
               )
             : defaults;

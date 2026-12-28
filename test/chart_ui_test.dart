@@ -174,14 +174,13 @@ void main() {
       expect(pane().drawings.single.points, line.points);
       await tap(find.text('Backtest'));
       await tap(chart);
-      expect(pane().drawings.single.points, line.points);
+      expect(pane().drawings, isEmpty);
       await tap(find.byTooltip('Drawing tools'));
       await t.ensureVisible(find.text('Vertical Line'));
       await tap(find.text('Vertical Line'));
       await tap(chart);
       expect(pane().drawings.last.tool, 'vline');
-      expect(pane().drawings, hasLength(2));
-      expect(pane().drawings, hasLength(2));
+      expect(pane().drawings.single.sessionId, isNotNull);
       await tap(find.byTooltip('Play or pause'));
       await tap(find.byTooltip('Exit backtest'));
       await t.pump(const Duration(seconds: 2));

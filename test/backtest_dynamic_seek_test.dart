@@ -88,6 +88,8 @@ Future<void> _tap(WidgetTester t, String tooltip) async {
 
 Future<void> _frame(WidgetTester t, String frame) async {
   await _tap(t, 'Timeframe');
+  await t.tap(find.text(frame.endsWith('m') ? 'Minutes' : 'Hours'));
+  await t.pumpAndSettle();
   await t.tap(find.text(frame).last);
   await t.pumpAndSettle();
   expect(_pane(t).frame, frame);

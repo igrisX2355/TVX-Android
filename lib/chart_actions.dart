@@ -108,6 +108,8 @@ extension _ChartActions on _TerminalState {
         enabled
             ? () async {
                 try {
+                  final generation = cloudClient.sessionGeneration;
+                  final reset = cloudClient.resetGeneration;
                   final id = book.schedule(
                     pane.m,
                     pane.frame,
@@ -136,7 +138,13 @@ extension _ChartActions on _TerminalState {
                       );
                     }
                   }
-                  if (!mounted) return;
+                  if (!mounted || generation != cloudClient.sessionGeneration ||
+                      reset != cloudClient.resetGeneration || !panes.contains(pane)) {
+                    return;
+                  }
+                  if (cloudAlert?['id'] is String) {
+                    book.linkCloudAlert(id, cloudAlert!['id'] as String);
+                  }
                   change(() {
                     pane.hideDrawings = false;
                     pane.replaceDrawings([
@@ -338,6 +346,10 @@ extension _ChartActions on _TerminalState {
               : Icons.receipt_long_outlined,
           action['status'] == 'pending' && !book.reviewing
               ? () {
+                  if (!replay && action['kind'] != 'alert' && !book.canExecutePaper) {
+                    message('Paper trading is read only.');
+                    return;
+                  }
                   book.cancelAction(pane.m, pane.frame, replay, action['id']);
                   final drawing = pane.drawings
                       .where((d) => d.original?['alertId'] == action['id'])
@@ -617,14 +629,6 @@ extension _ChartActions on _TerminalState {
       Icons.gps_fixed,
       toggleCrosshair,
     ),
-    if (replay)
-      (
-        p.showOtherDrawings
-            ? 'Hide other chart drawings'
-            : 'Show other chart drawings',
-        Icons.layers_outlined,
-        () => change(() => p.showOtherDrawings = !p.showOtherDrawings),
-      ),
     ('Date range', Icons.date_range_outlined, dateRange),
     ('Go to date', Icons.calendar_today_outlined, goToDate),
     ('Reset chart view', Icons.settings_backup_restore, resetChart),

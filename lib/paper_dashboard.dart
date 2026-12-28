@@ -85,8 +85,10 @@ class PaperDashboard extends StatefulWidget {
     required this.book,
     required this.onTrade,
     required this.onOpenChart,
+    this.paperPanel,
   });
   final TradingBook book;
+  final Widget? paperPanel;
   final VoidCallback onTrade;
   final void Function(RowData account) onOpenChart;
 
@@ -221,6 +223,7 @@ class _PaperDashboardState extends State<PaperDashboard> {
             accounts.where((a) => a['id'] == _id).firstOrNull ??
             accounts.firstOrNull;
         return Scaffold(
+          bottomNavigationBar: widget.paperPanel == null ? null : SafeArea(top: false, child: widget.paperPanel!),
           appBar: AppBar(
             backgroundColor: _background,
             surfaceTintColor: Colors.transparent,

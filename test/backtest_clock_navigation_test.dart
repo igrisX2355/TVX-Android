@@ -119,6 +119,12 @@ Future<Map<String, dynamic>> _boot(WidgetTester t) async {
 Future<void> _frame(WidgetTester t, String frame) async {
   await t.tap(find.byTooltip('Timeframe'));
   await t.pumpAndSettle();
+  await t.tap(find.text(switch (frame[frame.length - 1]) {
+    's' => 'Seconds',
+    'm' => 'Minutes',
+    _ => 'Hours',
+  }));
+  await t.pumpAndSettle();
   await t.tap(find.text(frame).last);
   await t.pumpAndSettle();
   expect(_pane(t).frame, frame);
@@ -305,10 +311,15 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('Timeframe'));
       await t.pumpAndSettle();
+      await t.tap(find.text('Minutes'));
+      await t.pumpAndSettle();
       await t.tap(find.text('5m').last);
       await t.pump();
       await t.pump(const Duration(milliseconds: 350));
       await t.tap(find.byTooltip('Timeframe'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      await t.tap(find.text('Hours'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 350));
       await t.ensureVisible(find.text('1h').last);

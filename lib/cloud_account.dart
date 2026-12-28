@@ -10,20 +10,153 @@ const tvxApiOrigin = String.fromEnvironment(
   defaultValue: 'https://api.example.com',
 );
 
+String workspaceCounts(Map cloud, Map local) {
+  List list(dynamic value) => value is List ? value : const [];
+  Map map(dynamic value) => value is Map ? value : const {};
+  String summary(Map data) {
+    final charts = list(data['charts']).whereType<Map>();
+    final lists = map(data['watchlists']);
+    final symbols = <String>{
+      for (final keys in lists.values) ...list(keys).whereType<String>(),
+      if (lists.isEmpty) ...list(data['watch']).whereType<String>(),
+    };
+    final settings = map(data['settings']);
+    final stars = map(data['globalFavorites'] ?? settings['globalFavorites']);
+    int countStars(String key, String legacy) => stars[key] is List
+        ? list(stars[key]).toSet().length
+        : {for (final chart in charts) ...list(chart[legacy])}.length;
+    var tools = list(stars['drawingTools']);
+    if (!stars.containsKey('drawingTools')) {
+      final raw = map(
+        data['records'] ?? settings['records'],
+      )['tvx_starred_drawing_tools_v1'];
+      if (raw is String) {
+        try {
+          tools = list(jsonDecode(raw));
+        } on FormatException {
+          tools = const [];
+        }
+      }
+    }
+    final starred =
+        countStars('timeframes', 'starredFrames') +
+        countStars('chartStyles', 'starredStyles') +
+        tools.toSet().length;
+    var drawings = 0;
+    for (final chart in charts) {
+      for (final rows in [
+        chart['drawings'],
+        ...map(chart['savedDrawings']).values,
+      ]) {
+        drawings += list(rows)
+            .where(
+              (row) =>
+                  row is! Map ||
+                  (row['alert'] != true &&
+                      row['alertId'] == null &&
+                      row['cloudAlertId'] == null),
+            )
+            .length;
+      }
+    }
+    final totalLists = lists.isEmpty && data['watch'] is List
+        ? 1
+        : lists.length;
+    return '$totalLists watchlists · ${symbols.length} symbols · $starred starred · '
+        '${charts.length} chart panes · $drawings drawings · ${map(data['scripts']).length} scripts · '
+        '${list(data['backtests']).length} backtests';
+  }
+
+  return 'Cloud: ${summary(cloud)}\nThis device: ${summary(local)}';
+}
+
+class _ResetDialog extends StatefulWidget {
+  const _ResetDialog(this.email);
+  final String email;
+
+  @override
+  State<_ResetDialog> createState() => _ResetDialogState();
+}
+
+class _ResetDialogState extends State<_ResetDialog> {
+  String password = '', confirmation = '';
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Reset all account data?'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Permanently delete drawings, watchlists, stars, settings, scripts, layouts, '
+          'alerts and history, paper accounts and trades, backtests and unsynced edits '
+          'for ${widget.email} in the cloud and on devices when they reconnect. '
+          'Older apps must update. Login and Telegram linking stay. '
+          'Internet required. This cannot be undone.',
+        ),
+        TextField(
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'Account password'),
+          onChanged: (value) => setState(() => password = value),
+        ),
+        TextField(
+          autocorrect: false,
+          decoration: const InputDecoration(labelText: 'Type RESET to confirm'),
+          onChanged: (value) => setState(() => confirmation = value),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+        onPressed: password.isEmpty || confirmation != 'RESET'
+            ? null
+            : () => Navigator.pop(context, (password, confirmation)),
+        child: const Text('Delete permanently'),
+      ),
+    ],
+  );
+}
+
 class CloudAccountScreen extends StatefulWidget {
   const CloudAccountScreen({
     super.key,
     required this.client,
     required this.workspace,
+    this.workspaceStatus,
+    this.paperPanel,
     required this.onRestore,
     required this.onSessionChanged,
+    required this.onSignedIn,
+    required this.onSignedOut,
+    required this.onManualSync,
+    this.onReset,
+    required this.autoSyncEnabled,
+    required this.onAutoSyncChanged,
     required this.avatarStyle,
     required this.onAvatarStyleChanged,
   });
   final TvxCloudClient client;
-  final Map<String, Object?> workspace;
-  final ValueChanged<Map<String, dynamic>> onRestore;
+  final Map<String, Object?> Function() workspace;
+  final ValueNotifier<String>? workspaceStatus;
+  final Widget? paperPanel;
+  final FutureOr<void> Function(Map<String, dynamic>) onRestore;
   final ValueChanged<Map<String, dynamic>?> onSessionChanged;
+  final Future<void> Function() onSignedIn;
+  final Future<void> Function() onSignedOut;
+  final Future<void> Function() onManualSync;
+  final Future<void> Function(String password, String confirmation)? onReset;
+  final bool autoSyncEnabled;
+  final ValueChanged<bool> onAutoSyncChanged;
   final String avatarStyle;
   final ValueChanged<String> onAvatarStyleChanged;
 
@@ -39,7 +172,36 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
   String? accountName, accountEmail, status, linkCode;
   int workspaceRevision = 0;
   Map<String, dynamic>? preview;
+  int? _previewGeneration;
+  String? _previewAccountId;
+  late bool autoSyncEnabled = widget.autoSyncEnabled;
   bool get signedIn => widget.client.signedIn;
+
+  bool _current(int generation, String? accountId) =>
+      mounted &&
+      signedIn &&
+      widget.client.sessionGeneration == generation &&
+      widget.client.user?['id'] == accountId;
+
+  void _clearAccountState() {
+    accountName = null;
+    accountEmail = null;
+    preview = null;
+    workspaceRevision = 0;
+    _previewGeneration = null;
+    _previewAccountId = null;
+    linkCode = null;
+    status = null;
+    password.clear();
+  }
+
+  @override
+  void didUpdateWidget(covariant CloudAccountScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.autoSyncEnabled != widget.autoSyncEnabled) {
+      autoSyncEnabled = widget.autoSyncEnabled;
+    }
+  }
 
   @override
   void initState() {
@@ -50,9 +212,11 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
   }
 
   Future<void> _loadAccount() async {
+    final generation = widget.client.sessionGeneration;
+    final accountId = widget.client.user?['id'] as String?;
     try {
       final user = await widget.client.me();
-      if (!mounted) return;
+      if (!_current(generation, accountId) || user['id'] != accountId) return;
       setState(() {
         accountName = user['name'] as String?;
         accountEmail = user['email'] as String?;
@@ -60,7 +224,9 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
       widget.onSessionChanged(user);
       await refreshBot();
     } catch (error) {
-      if (mounted) setState(() => status = _message(error));
+      if (_current(generation, accountId)) {
+        setState(() => status = _message(error));
+      }
     }
   }
 
@@ -78,10 +244,16 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
       busy = true;
       status = null;
     });
+    final generation = widget.client.sessionGeneration;
     try {
       await action();
     } catch (error) {
-      if (mounted) setState(() => status = _message(error));
+      if (mounted &&
+          (widget.client.sessionGeneration == generation || !signedIn)) {
+        setState(
+          () => status = widget.client.sessionMessage ?? _message(error),
+        );
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -109,17 +281,53 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
             email: email.text.trim(),
             password: password.text,
           );
+    final generation = widget.client.sessionGeneration;
+    final accountId = user['id'] as String;
+    if (!_current(generation, accountId)) return;
     setState(() {
+      _clearAccountState();
       accountName = user['name'] as String;
       accountEmail = user['email'] as String;
     });
     widget.onSessionChanged(user);
+    await widget.onSignedIn();
+    if (!_current(generation, accountId)) return;
     await refreshBot();
   });
 
+  Future<void> signOut() => run(() async {
+    try {
+      await widget.onSignedOut();
+    } finally {
+      if (mounted && !signedIn) setState(_clearAccountState);
+    }
+    if (!mounted) return;
+    widget.onSessionChanged(null);
+    setState(
+      () =>
+          status = widget.client.sessionMessage ?? 'Signed out on this device.',
+    );
+  });
+
+  Future<void> retrySession() => run(() async {
+    await widget.client.restoreSession();
+    if (!mounted) return;
+    if (signedIn) {
+      final generation = widget.client.sessionGeneration;
+      final accountId = widget.client.user?['id'] as String?;
+      await widget.onSignedIn();
+      if (!_current(generation, accountId)) return;
+      await _loadAccount();
+    } else {
+      setState(() => status = widget.client.sessionMessage);
+    }
+  });
+
   Future<void> refreshBot() async {
+    final generation = widget.client.sessionGeneration;
+    final accountId = widget.client.user?['id'] as String?;
     final result = await widget.client.botStatus();
-    if (mounted)
+    if (_current(generation, accountId)) {
       setState(
         () => status = result['enabled'] == false
             ? 'Telegram bot is currently unavailable.'
@@ -127,46 +335,64 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
             ? 'Telegram is linked.'
             : 'Telegram is not linked.',
       );
+    }
   }
 
   Future<void> fetchCode() => run(() async {
+    final generation = widget.client.sessionGeneration;
+    final accountId = widget.client.user?['id'] as String?;
     final result = await widget.client.createBotLinkCode();
+    if (!_current(generation, accountId)) return;
     setState(() {
       linkCode = result['code'] as String?;
       status = 'Code expires in ${result['expires_in_seconds']} seconds.';
     });
   });
 
-  Future<void> syncUpload() => run(() async {
-    final encoded = utf8.encode(jsonEncode(widget.workspace));
-    if (encoded.length > 2 * 1024 * 1024) {
-      throw const FormatException(
-        'Cloud workspace must be smaller than 2 MiB. Remove large drawings or Pine scripts and retry.',
-      );
-    }
-    final remote = await widget.client.workspace();
-    final currentRevision = remote['revision'] as int? ?? 0;
-    if (currentRevision != workspaceRevision) {
-      setState(() {
-        workspaceRevision = currentRevision;
-        status = currentRevision == 0
-            ? 'Cloud workspace is empty. Press Sync now again to upload.'
-            : 'Cloud workspace has revision $currentRevision. Review it before uploading.';
-      });
-      return;
-    }
-    final saved = await widget.client.saveWorkspace(
-      revision: currentRevision,
-      payload: widget.workspace,
+  Future<void> confirmReset() async {
+    final session = widget.client.sessionGeneration;
+    final account = widget.client.user?['id'] as String?;
+    final reset = widget.client.resetGeneration;
+    final input = await showDialog<(String, String)>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) =>
+          _ResetDialog(widget.client.user?['email'] as String? ?? ''),
     );
-    setState(() {
-      workspaceRevision = saved['revision'] as int;
-      status = 'Workspace uploaded.';
+    if (input == null ||
+        !_current(session, account) ||
+        reset != widget.client.resetGeneration)
+      return;
+    await run(() async {
+      try {
+        await widget.onReset!(input.$1, input.$2);
+        if (!_current(session, account)) return;
+        setState(() {
+          preview = null;
+          workspaceRevision = 0;
+          status = 'All account data reset.';
+        });
+      } on TvxCloudException catch (error) {
+        if (!_current(session, account)) return;
+        setState(
+          () => status = switch (error.statusCode) {
+            403 => 'Incorrect password. Nothing was deleted.',
+            404 || 405 => 'Reset is not available on this server yet.',
+            412 => 'Account changed. Sync before trying again.',
+            _ => _message(error),
+          },
+        );
+      }
     });
-  });
+  }
+
+  Future<void> syncUpload() => run(widget.onManualSync);
 
   Future<void> syncDownload() => run(() async {
+    final generation = widget.client.sessionGeneration;
+    final accountId = widget.client.user?['id'] as String?;
     final remote = await widget.client.workspace();
+    if (!_current(generation, accountId)) return;
     final payload = remote['payload'];
     if (payload is Map &&
         payload.isNotEmpty &&
@@ -175,6 +401,8 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
       setState(() {
         workspaceRevision = remote['revision'] as int;
         preview = Map<String, dynamic>.from(payload);
+        _previewGeneration = generation;
+        _previewAccountId = accountId;
         status =
             'Cloud workspace revision $workspaceRevision is ready for review. Local data was not changed.';
       });
@@ -190,13 +418,19 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
 
   Future<void> restoreCloud() async {
     final data = preview;
-    if (data == null) return;
+    final generation = _previewGeneration;
+    final accountId = _previewAccountId;
+    if (data == null ||
+        generation == null ||
+        !_current(generation, accountId)) {
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Replace synced chart data?'),
+        title: const Text('Apply the latest cloud workspace?'),
         content: const Text(
-          'This replaces local chart panes, drawings, indicator settings, and Pine scripts with the cloud copy. Paper accounts and replay sessions remain on this device.',
+          'Sync watchlists, stars, charts, drawings, settings, scripts and saved backtests. Pending local edits will be merged. Paper trading sync runs separately on supported servers.',
         ),
         actions: [
           TextButton(
@@ -205,21 +439,20 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Replace synced items'),
+            child: const Text('Apply synced items'),
           ),
         ],
       ),
     );
-    if (confirmed != true) return;
-    try {
-      widget.onRestore(data);
-      setState(() {
-        preview = null;
-        status = 'Cloud charts and scripts imported.';
-      });
-    } catch (error) {
-      setState(() => status = 'Cloud import was rejected: ${_message(error)}');
+    if (confirmed != true ||
+        !_current(generation, accountId) ||
+        !identical(data, preview)) {
+      return;
     }
+    await run(() async {
+      await widget.onRestore(data);
+      if (_current(generation, accountId)) setState(() => preview = null);
+    });
   }
 
   @override
@@ -236,6 +469,19 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
           const SizedBox(height: 8),
           const Text('Sign in is optional. Guest data stays on this device.'),
           const SizedBox(height: 20),
+          if (widget.client.requiresLogout) ...[
+            const Text(
+              'A saved session needs attention. Retry it or log out before signing in.',
+            ),
+            TextButton(
+              onPressed: busy ? null : retrySession,
+              child: const Text('Retry session'),
+            ),
+            TextButton(
+              onPressed: busy ? null : signOut,
+              child: const Text('Log out saved session'),
+            ),
+          ],
           if (registering)
             TextField(
               controller: name,
@@ -258,7 +504,9 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
           ),
           const SizedBox(height: 16),
           FilledButton(
-            onPressed: busy ? null : authenticate,
+            onPressed: busy || widget.client.requiresLogout
+                ? null
+                : authenticate,
             child: Text(
               busy
                   ? 'Please wait…'
@@ -288,19 +536,11 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
                 name: accountName,
               ),
               title: Text(accountName ?? 'Signed in'),
-              subtitle: Text(accountEmail ?? ''),
+              subtitle: accountEmail == null || accountEmail!.isEmpty
+                  ? null
+                  : Text(accountEmail!),
               trailing: TextButton(
-                onPressed: busy
-                    ? null
-                    : () => run(() async {
-                        await widget.client.logout();
-                        setState(() {
-                          accountEmail = null;
-                          accountName = null;
-                          linkCode = null;
-                        });
-                        widget.onSessionChanged(null);
-                      }),
+                onPressed: busy ? null : signOut,
                 child: const Text('Sign out'),
               ),
             ),
@@ -346,19 +586,32 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
             'Cloud workspace',
             style: Theme.of(context).textTheme.titleLarge,
           ),
+          if (widget.workspaceStatus case final notifier?)
+            ValueListenableBuilder<String>(
+              valueListenable: notifier,
+              builder: (context, value, child) => value.isEmpty
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(value),
+                    ),
+            ),
           SwitchListTile(
-            value: false,
-            onChanged: null,
-            title: const Text('Automatic sync'),
+            value: autoSyncEnabled,
+            onChanged: (enabled) {
+              setState(() => autoSyncEnabled = enabled);
+              widget.onAutoSyncChanged(enabled);
+            },
+            title: const Text('Automatic workspace sync'),
             subtitle: const Text(
-              'Automatic sync is planned but not implemented yet. Use Sync now.',
+              'Sync watchlists, stars, chart settings, drawings, scripts and saved backtests when you sign in and as you make changes.',
             ),
             activeColor: Theme.of(context).colorScheme.primary,
           ),
           FilledButton.tonalIcon(
             onPressed: busy ? null : syncUpload,
             icon: const Icon(Icons.cloud_upload_outlined),
-            label: const Text('Sync now — upload local'),
+            label: const Text('Sync now'),
           ),
           OutlinedButton.icon(
             onPressed: busy ? null : syncDownload,
@@ -373,7 +626,7 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
                     leading: const Icon(Icons.preview_outlined),
                     title: const Text('Cloud workspace preview'),
                     subtitle: Text(
-                      '${(preview!['charts'] as List? ?? const []).length} chart panes · ${(preview!['drawings'] as List? ?? const []).length} drawings · ${(preview!['scripts'] as Map? ?? const {}).length} Pine scripts',
+                      workspaceCounts(preview!, widget.workspace()),
                     ),
                   ),
                   Padding(
@@ -388,6 +641,7 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
               ),
             ),
           const SizedBox(height: 20),
+          if (widget.paperPanel != null) widget.paperPanel!,
           Text('Telegram bot', style: Theme.of(context).textTheme.titleLarge),
           OutlinedButton.icon(
             onPressed: busy ? null : fetchCode,
@@ -410,7 +664,10 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
             onPressed: busy
                 ? null
                 : () => run(() async {
+                    final generation = widget.client.sessionGeneration;
+                    final accountId = widget.client.user?['id'] as String?;
                     await widget.client.unlinkBot();
+                    if (!_current(generation, accountId)) return;
                     setState(() {
                       linkCode = null;
                       status = 'Telegram unlinked.';
@@ -419,6 +676,18 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
             icon: const Icon(Icons.link_off),
             label: const Text('Unlink Telegram'),
           ),
+          if (widget.onReset != null &&
+              widget.client.user?['resetGeneration'] is int) ...[
+            const Divider(height: 32),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+              onPressed: busy ? null : confirmReset,
+              icon: const Icon(Icons.delete_forever_outlined),
+              label: const Text('Reset all account data'),
+            ),
+          ],
         ],
         if (busy) const LinearProgressIndicator(),
         if (status != null)
@@ -429,7 +698,7 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
         const Padding(
           padding: EdgeInsets.only(top: 20),
           child: Text(
-            'Your sign-in token stays in memory and is cleared when the app closes.',
+            'Only one account can be signed in. Credentials are encrypted on this device. Log out before signing in to another account; local workspace data is kept.',
           ),
         ),
       ],

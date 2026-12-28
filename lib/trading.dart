@@ -269,6 +269,23 @@ Future<({String label, double balance})?> backtestSettings(
 }
 
 class TradingBook extends ChangeNotifier {
+  bool Function()? paperAccess;
+  bool get canExecutePaper => paperAccess?.call() ?? true;
+  bool notifyingPaper = false;
+
+  void requirePaperAccess() {
+    if (!canExecutePaper) throw StateError('Paper trading paused. Take control in Paper trading.');
+  }
+
+  void paperChanged() {
+    notifyingPaper = true;
+    try {
+      notifyListeners();
+    } finally {
+      notifyingPaper = false;
+    }
+  }
+
   final sessions = <RowData>[], paper = <RowData>[];
   String? activeReplayId;
   RowData? _review;
@@ -596,6 +613,7 @@ class TradingBook extends ChangeNotifier {
     if (!['limit', 'stop', 'alert'].contains(kind))
       throw ArgumentError('Invalid order type');
     if (kind != 'alert') {
+      if (!replay) requirePaperAccess();
       final below = (side == 'long') == (kind == 'limit');
       if (below ? price >= b.close : price <= b.close) {
         throw ArgumentError(
@@ -608,7 +626,7 @@ class TradingBook extends ChangeNotifier {
       paper.add(s);
       _update(s, b, notify: false);
     }
-    final s = _check(m, f, b, replay);
+    final s = !replay && kind == 'alert' ? _find(m, f, false)! : _check(m, f, b, replay);
     final actions = s['priceActions'] ??= <RowData>[];
     if (actions.where((a) => a['status'] == 'pending').length >= 100) {
       throw StateError('Limit this chart to 100 active orders and alerts.');
@@ -625,7 +643,11 @@ class TradingBook extends ChangeNotifier {
       'above': price >= b.close,
       'entryBar': _range(b),
     });
-    notifyListeners();
+    if (!replay && kind != 'alert') {
+      paperChanged();
+    } else {
+      notifyListeners();
+    }
     return id;
   }
 
@@ -668,19 +690,23 @@ class TradingBook extends ChangeNotifier {
       replay,
     ).where((a) => a['id'] == id).firstOrNull;
     if (action != null && action['status'] == 'pending') {
+      final shared = !replay && action['kind'] != 'alert';
+      if (shared) requirePaperAccess();
       action['status'] = 'cancelled';
-      notifyListeners();
+      if (shared) { paperChanged(); } else { notifyListeners(); }
     }
   }
 
   void removeAction(RowData account, RowData action) {
+    final shared = paper.contains(account) && action['kind'] != 'alert';
+    if (shared) requirePaperAccess();
     if (sessions.contains(account) && reviewing) {
       throw StateError(
         'Return to the latest saved bar before deleting replay history.',
       );
     }
     (account['priceActions'] as List? ?? const []).remove(action);
-    notifyListeners();
+    if (shared) { paperChanged(); } else { notifyListeners(); }
   }
 
   void clearAllAlerts() {
@@ -692,9 +718,72 @@ class TradingBook extends ChangeNotifier {
     notifyListeners();
   }
 
+  RowData? addCloudAlert({
+    required Instrument market,
+    required String id,
+    required double price,
+    required bool above,
+    required String createdAt,
+  }) {
+    final existing = paper
+        .expand((account) => account['priceActions'] as List? ?? const [])
+        .where((action) => action['cloudAlertId'] == id)
+        .firstOrNull;
+    if (existing != null) return existing as RowData;
+    var account = paper
+        .where(
+          (candidate) =>
+              candidate['symbol'] == market.symbol &&
+              candidate['marketSource']?['pair'] == market.id &&
+              candidate['dataProvider'] == providerId(market),
+        )
+        .firstOrNull;
+    if (account == null) {
+      account = _create(
+        market,
+        '1m',
+        const Candle(0, 1, 1, 1, 1, 0),
+        100000,
+        'Paper ${market.symbol} 1m',
+      );
+      paper.add(account);
+    }
+    final action = <String, dynamic>{
+      'id': id,
+      'cloudAlertId': id,
+      'kind': 'alert',
+      'side': 'long',
+      'price': price,
+      'quantity': 1.0,
+      'status': 'pending',
+      'createdAt': createdAt,
+      'above': above,
+      'entryBar': <String, dynamic>{'time': 0, 'low': price, 'high': price},
+    };
+    final actions = account.putIfAbsent('priceActions', () => <RowData>[]);
+    (actions as List).add(action);
+    notifyListeners();
+    return action;
+  }
+
+  void linkCloudAlert(String localId, String cloudId) {
+    for (final account in paper) {
+      final action = (account['priceActions'] as List? ?? const [])
+          .where((candidate) => candidate['id'] == localId)
+          .firstOrNull;
+      if (action != null && action['kind'] == 'alert') {
+        action['cloudAlertId'] = cloudId;
+        notifyListeners();
+        return;
+      }
+    }
+  }
+
   void _triggerActions(RowData s, Candle b, bool replay) {
     for (final action in s['priceActions'] as List? ?? const []) {
+      if (!replay && !canExecutePaper && action['kind'] != 'alert') continue;
       if (action['status'] != 'pending') continue;
+      if (action['cloudAlertId'] is String) continue;
       final ref = action['entryBar'];
       if (b.time < ref['time']) continue;
       final same = b.time == ref['time'];
@@ -794,7 +883,9 @@ class TradingBook extends ChangeNotifier {
     // Batch replay has no intermediate notifications. Amortize front removals
     // while retaining at most 1,000 extra points until the batch completes.
     if (!batch || curve.length >= 21000) _trimEquityCurve(s);
-    if (notify) notifyListeners();
+    if (notify) {
+      if (chargeFees) { paperChanged(); } else { notifyListeners(); }
+    }
   }
 
   void _trimEquityCurve(RowData s) {
@@ -822,6 +913,7 @@ class TradingBook extends ChangeNotifier {
   // A newly subscribed stream sends cumulative extremes that may predate
   // a restored entry. Establish the range, while still executing at the bid.
   void firstPaperSnapshot(Instrument m, String f, Candle b) {
+    if (!canExecutePaper) return markPaperHistory(m, f, [b]);
     final account = _find(m, f, false);
     if (account == null || account['replayTime'] != b.time) return;
     for (final pos in account['openPositions']) {
@@ -842,13 +934,18 @@ class TradingBook extends ChangeNotifier {
     if (s == null) return;
     var changed = false;
     for (final b in sorted) {
+      if (!canExecutePaper) {
+        _triggerActions(s, b, false);
+        continue;
+      }
       if (b.time < s['replayTime']) continue;
       if (_mark(s, b, false)) changed = true;
     }
-    if (changed) notifyListeners();
+    if (changed) paperChanged();
   }
 
   void mark(Instrument m, String f, Candle b, {required bool replay}) {
+    if (!replay) return markPaperHistory(m, f, [b]);
     if (replay && reviewing) return;
     final s = _find(m, f, replay);
     if (s != null && _mark(s, b, replay)) notifyListeners();
@@ -1275,6 +1372,7 @@ class TradingBook extends ChangeNotifier {
   }
 
   RowData _check(Instrument m, String f, Candle b, bool replay) {
+    if (!replay) requirePaperAccess();
     if (replay && reviewing) {
       throw StateError('Return to the latest saved bar to place an order.');
     }
@@ -1335,6 +1433,7 @@ class TradingBook extends ChangeNotifier {
     double? target,
     String? note,
   }) {
+    if (!replay) requirePaperAccess();
     if (attachBrackets) {
       final automatic = _brackets(m, b, side, replay);
       stop ??= automatic.stop;

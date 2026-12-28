@@ -124,7 +124,7 @@ void main() {
       expect(terminal.p.reviewBars, isEmpty);
       terminal.startReplay(0);
       await t.pumpAndSettle();
-      await t.tap(find.byTooltip('Next bar'));
+      await terminal.step();
       await t.pumpAndSettle();
       expect(terminal.book.replayState['replayCutoff'], day + 7200);
       expect(terminal.book.replayState['executionTimeframe'], '1h');

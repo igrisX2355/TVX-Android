@@ -150,6 +150,8 @@ const Set<String> _recordKeys = <String>{
   'tv_ultra_chart_quick_access_v1',
   'tv_ultra_drawing_toolbar_v1',
   'tv_ultra_keyboard_shortcuts_v1',
+  'tvx_display_scale_v1',
+  'tvx_starred_drawing_tools_v1',
 };
 
 const List<String> _sessionRequiredFields = <String>[
@@ -734,6 +736,54 @@ Future<BackupData> _readBackup(Connection connection) async {
 
 // Android snapshots use workspace records, preserving the Windows session schema.
 // Fingerprints prevent stale snapshots attaching to a ledger changed on desktop.
+Map<String, dynamic> portableBacktest(Map<String, dynamic> session) {
+  final ledger = Map<String, dynamic>.from(session);
+  final extension = <String, dynamic>{
+    for (final key in _androidSessionFields)
+      if (ledger.containsKey(key)) key: ledger.remove(key),
+  };
+  if (extension['chartState'] case final Map chart) {
+    extension['chartState'] = Map<String, dynamic>.from(chart)
+      ..remove('drawings')
+      ..remove('savedDrawings')
+      ..remove('lines')
+      ..remove('comparisonBars')
+      ..remove('replayView')
+      ..remove('historyBefore')
+      ..remove('historyExhausted');
+    for (final key in ['undoDrawings', 'redoDrawings']) {
+      if (chart[key] is List) {
+        extension['chartState'][key] = [
+          for (final step in chart[key])
+            [for (final row in step) if (row['backtestSessionId'] == session['id']) row],
+        ];
+      }
+    }
+  }
+  if (extension['replayData'] case final Map data) {
+    final bars = data['bars'];
+    final cursor = data['cursor'];
+    final review = bars is List && cursor is int && cursor > 0 && cursor <= bars.length
+        ? bars[cursor - 1]
+        : null;
+    extension['replayData'] = <String, dynamic>{
+      'portable': true,
+      for (final key in const [
+        'offline', 'csvId', 'speed', 'closedOnly', 'forwardAfter',
+        'dynamicClock', 'candleFrames', 'reviewCutoff',
+      ])
+        if (data.containsKey(key)) key: data[key],
+      if (review is List && review.isNotEmpty)
+        'reviewTime': review.first
+      else if (data.containsKey('reviewTime'))
+        'reviewTime': data['reviewTime'],
+    };
+  }
+  _validateSession(ledger);
+  _validateAndroidSnapshot(extension, ledger);
+  return {...ledger, ...extension};
+}
+
 const _androidSessionFields = {
   'completed',
   'chartState',
@@ -826,11 +876,12 @@ void _validateAndroidSnapshot(
   if (state.containsKey('replayData')) {
     final replay = _object(state['replayData'], 'replay data');
     final rows = replay['bars'];
-    if (rows is! List ||
+    final portable = replay['portable'] == true && !replay.containsKey('bars');
+    if (!portable && (rows is! List ||
         rows.isEmpty ||
         replay['cursor'] is! int ||
         replay['cursor'] < 1 ||
-        replay['cursor'] > rows.length)
+        replay['cursor'] > rows.length))
       _invalid('Invalid replay snapshot');
     if (replay['offline'] is! bool ||
         replay['offline'] == true &&
@@ -847,6 +898,22 @@ void _validateAndroidSnapshot(
           cutoff > session['replayCutoff']) {
         _invalid('Invalid replay review cutoff');
       }
+    }
+    if (portable) {
+      if (replay.containsKey('reviewTime') && replay['reviewTime'] is! int) {
+        _invalid('Invalid replay review timestamp');
+      }
+      if (replay.containsKey('barsFile') || replay.containsKey('reviewObservation')) {
+        _invalid('Unexpected replay cache');
+      }
+      if (replay.containsKey('candleFrames')) {
+        final frames = _object(replay['candleFrames'], 'candle frames');
+        for (final entry in frames.entries) {
+          if (int.tryParse(entry.key) == null) _invalid('Invalid candle timestamp');
+          _choice(entry.value, 'candle frame', _timeframes);
+        }
+      }
+      return;
     }
     if (replay.containsKey('reviewObservation')) {
       final review = _object(replay['reviewObservation'], 'review observation');
@@ -916,7 +983,7 @@ void _validateAndroidSnapshot(
       previous = row[0];
     }
     final ledger = session['replayBar'];
-    final matching = rows
+    final matching = (rows as List)
         .where((row) => row[0] == session['replayTime'])
         .firstOrNull;
     if (ledger is! Map ||
@@ -1571,9 +1638,18 @@ void _validatePriceActions(Object? value) {
         'above',
         'entryBar',
       ],
-      const ['filledAt', 'fillPrice', 'triggeredAt', 'announced'],
+      const [
+        'filledAt',
+        'fillPrice',
+        'triggeredAt',
+        'announced',
+        'cloudAlertId',
+      ],
     );
     final id = _text(item['id'], 'price action id', 1024);
+    if (item.containsKey('cloudAlertId')) {
+      _text(item['cloudAlertId'], 'cloud alert id', 1024);
+    }
     if (!ids.add(id)) _invalid('Duplicate price action id');
     _choice(item['kind'], 'price action kind', const [
       'limit',

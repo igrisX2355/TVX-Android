@@ -41,9 +41,15 @@ TVX includes its own instrument catalogue and supports Binance spot pairs. TVX m
 
 See [BUILDING.md](BUILDING.md) for Android setup and build instructions.
 
-## TVX cloud account (in progress)
+## TVX cloud account
 
-Guest mode remains the default. The optional account screen is under Menu and provides account creation/login, an on-demand Telegram bot link code, and a manual upload/check-cloud flow. Cloud snapshots include serialized user drawings, chart-scoped active indicator settings, and named Pine scripts; paper ledgers and replay sessions are excluded. Sync is currently manual and upload is deliberately blocked when a cloud revision already exists: merge and validated import are not implemented yet, so this avoids overwriting another device's work. Set the API origin for a build with `--dart-define=TVX_API_ORIGIN=https://your-api.example.com`; the committed default is a non-production placeholder.
+Guest mode is the default. Under **Menu → TVX account & cloud**, sign in to the same account on each device. **Automatic workspace sync** merges watchlists, starred items, chart panes, drawings, layouts, preferences, scripts and saved backtests on login, reconnect and server notifications. Drawing tools remember their last settings without a template. Each backtest keeps its own drawings when you resume it, separate from the live chart. Live replay controls, ticks and candle caches stay on the device.
+
+**Check cloud workspace** previews counts without importing. **Review and import → Apply synced items** fetches the latest revision and merges pending edits, even with automatic sync off. **Sync now** runs the same merge directly.
+
+Paper trading sync runs independently on servers advertising `paperSync: 1`. One device controls execution; other devices mirror orders, positions and history until you select **Take control**. Guest paper trading stays local. Alerts use the alerts service.
+
+The public source uses a placeholder API origin. For cloud features, build with `--dart-define=TVX_API_ORIGIN=https://your-api.example.com` pointing to your TVX REST and WebSocket server.
 
 <p align="center"><strong>Manifested By Your Buddy 🤪</strong></p>
 <p align="center"><a href="https://t.me/ecoute_prj">Join the TVX Telegram channel 📣</a></p>

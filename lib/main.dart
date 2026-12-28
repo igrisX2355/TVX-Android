@@ -32,8 +32,11 @@ import 'replay_view.dart';
 import 'trading.dart';
 import 'terminal_ui.dart';
 import 'paper_dashboard.dart';
+import 'paper_sync.dart';
 import 'duka_go.dart';
 import 'cloud_account.dart';
+import 'account_workspace_snapshots.dart';
+import 'cloud_workspace_sync.dart';
 import 'account_avatar.dart';
 import 'tvx_cloud_client.dart';
 import 'economic_calendar.dart';
@@ -46,9 +49,21 @@ part 'market_screens.dart';
 part 'chart_chrome.dart';
 part 'drawing_picker.dart';
 part 'drawing_overlay.dart';
+part 'workspace_import.dart';
 
 typedef History =
     Future<List<Candle>> Function(Instrument, String, {int? before});
+
+String _stableDrawingId(Map<String, dynamic> drawing) {
+  final encoded = jsonEncode(drawing);
+  var hash = 2166136261;
+  for (final byte in utf8.encode(encoded)) {
+    hash ^= byte;
+    hash = (hash * 16777619) & 0xffffffff;
+  }
+  return 'drawing-${hash.toRadixString(16).padLeft(8, '0')}';
+}
+
 Future<List<Candle>> historyFor(Instrument m, String f, {int? before}) =>
     m.provider == 'Dukascopy'
     ? dukascopyHistory(m, f, before: before)
@@ -67,6 +82,20 @@ Future<void> _openExternalLink(String url) async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ErrorWidget.builder = (details) => Material(
+    color: const Color(0xff101318),
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Text(
+          'TVX could not render this screen. Restart the app or contact support.\n${details.exceptionAsString()}',
+          style: const TextStyle(color: Colors.white70),
+          textAlign: TextAlign.center,
+        ),
+      ),
+    ),
+  );
+  runApp(const _StartupApp());
   try {
     final store = await Workspace.open();
     runApp(
@@ -89,6 +118,29 @@ Future<void> main() async {
   }
 }
 
+class _StartupApp extends StatelessWidget {
+  const _StartupApp();
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'TVX PRO',
+    debugShowCheckedModeBanner: false,
+    theme: terminalTheme(),
+    home: const Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 18),
+            Text('Loading your workspace…'),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 class TvxApp extends StatelessWidget {
   const TvxApp(
     this.markets, {
@@ -98,6 +150,7 @@ class TvxApp extends StatelessWidget {
     this.dukaSource,
     this.store,
     this.initial = const {},
+    this.cloudClient,
   });
   final List<Instrument> markets;
   final History history;
@@ -105,6 +158,7 @@ class TvxApp extends StatelessWidget {
   final DukaSource? dukaSource;
   final Workspace? store;
   final RowData initial;
+  final TvxCloudClient? cloudClient;
   @override
   Widget build(BuildContext context) {
     final storedRecords = (initial['records'] as Map?)?.cast<String, String>();
@@ -116,6 +170,9 @@ class TvxApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           theme: terminalTheme(),
           builder: (context, child) => ScaledAppViewport(child: child!),
+          // Keep initialization/render failures visible instead of presenting
+          // an empty white route on restart.
+          // ignore: deprecated_member_use
           home: _Terminal(this),
         ),
       ),
@@ -432,7 +489,11 @@ const _chartStyles = [
 ];
 
 class _Pane {
-  _Pane(this.m);
+  _Pane(this.m, {String? syncId}) : syncId = syncId ?? _newPaneSyncId();
+  static int _nextSyncId = 0;
+  static String _newPaneSyncId() =>
+      'pane-${DateTime.now().microsecondsSinceEpoch}-${_nextSyncId++}';
+  String syncId;
   Instrument m;
   String frame = '5m';
   bool drawing = false, pine = false, locked = false, grid = false;
@@ -481,6 +542,7 @@ class _Pane {
   int pineBars = defaultPineBarLimit;
   List<Candle> bars = [];
   List<ChartDrawing> drawings = [];
+  List<RowData>? mirroredRows;
   ChartDrawing? _selection;
   ChartDrawing? get selectedDrawing =>
       !hideDrawings && !locked && drawings.contains(_selection)
@@ -504,19 +566,14 @@ class _Pane {
   int historyGeneration = 0;
   bool historyExhausted = false;
   final pineWork = PineWorkQueue();
-  RowData json() => {
-    'key': m.key,
+  RowData settingsJson() => {
     'frame': frame,
     'style': style,
     'paneSizes': view.toJson(),
-    'viewport': view.viewportJson(),
     'drawingTool': drawingTool,
     'scales': scales,
     'hideTrades': hideTrades,
     'showOtherDrawings': showOtherDrawings,
-    'replayFrame': replayFrame,
-    'starredFrames': starredFrames.toList(),
-    'starredStyles': starredStyles.toList(),
     'locked': locked,
     'grid': grid,
     'monochrome': monochrome,
@@ -535,27 +592,158 @@ class _Pane {
     'keepDrawing': keepDrawing,
     'hideDrawings': hideDrawings,
     'snap45': snap45,
+    'pineBars': pineBars,
+    'pineEnabled': pine,
+  };
+
+  RowData json() => {
+    ...settingsJson(),
+    'syncId': syncId,
+    'key': m.key,
+    'viewport': view.viewportJson(),
+    'replayFrame': replayFrame,
+    'starredFrames': starredFrames.toList(),
+    'starredStyles': starredStyles.toList(),
     'drawings': [
       for (final d in drawings)
-        if (d.sessionId == null) {...?d.original, ...d.toJson()},
+        if (d.sessionId == null)
+          (() {
+            final value = {...?d.original, ...d.toJson()};
+            value['id'] ??= _stableDrawingId(value);
+            return value;
+          })(),
     ],
     'savedDrawings': {
       for (final e in savedDrawings.entries)
         if (e.key != m.key && e.value.isNotEmpty)
           e.key: [
-            for (final d in e.value) {...?d.original, ...d.toJson()},
+            for (final d in e.value)
+              (() {
+                final value = {...?d.original, ...d.toJson()};
+                value['id'] ??= _stableDrawingId(value);
+                return value;
+              })(),
           ],
     },
     'source': source,
     'pine': pine,
-    'pineBars': pineBars,
   };
 }
 
 class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
+  static const _autoSyncRecord = 'tvx_cloud_auto_sync_v1';
+  static const _portableCloudRecords = <String>{
+    'tv_theme',
+    'tv_watchlist', 'tv_last_symbol_v1', 'tv_last_timeframe_v1',
+    'tv_ultra_drawings_v1', 'tv_pine_scripts_v1', 'tv_ultra_market_providers_v1',
+    'tv_ultra_chart_layouts_v1', 'tv_ultra_chart_quick_access_v1',
+    'tv_ultra_extension_v1', 'tvx_starred_extension_v1',
+    'tvx_starred_drawing_tools_v1',
+    'tv_ultra_indicators_v1',
+    'tv_ultra_drawing_templates_v1',
+    'tv_ultra_drawing_defaults_v1',
+    'tv_ultra_chart_appearance_v1',
+    'tv_ultra_drawing_toolbar_v1',
+    'tv_ultra_keyboard_shortcuts_v1',
+    'tvx_display_scale_v1',
+    'tvx_avatar_style_v1',
+    'tv_economic_calendar_currencies_v1',
+  };
+  static bool _isPortableCloudRecord(String key) =>
+      _portableCloudRecords.contains(key);
   Map<String, dynamic>? cloudUser;
   final book = TradingBook();
-  late final TvxCloudClient cloudClient = TvxCloudClient(
+  PaperSync? _paperSync;
+  RowData _paperState = {};
+  final _paperStatus = ValueNotifier<String>('');
+
+  void _stopPaper() {
+    _paperCursors.clear();
+    _paperSync?.dispose();
+    _paperSync = null;
+    cloudClient.paperEvent = null;
+    _paperStatus.value = '';
+  }
+
+  void _startPaper() {
+    _stopPaper();
+    if (!cloudClient.signedIn || _activeWorkspaceUserId == null) return;
+    if (cloudClient.user?['paperSync'] != 1) {
+      _paperStatus.value = _paperState.containsKey('known')
+          ? 'Paper sync unavailable · shared accounts paused'
+          : 'Paper trading is local only · server update required';
+      return;
+    }
+    final sync = PaperSync(
+      client: cloudClient, book: book, state: _paperState,
+      persist: () => _persistLocalWorkspace(requireDurable: true),
+      changed: () {
+        if (!mounted) return;
+        _paperStatus.value = _paperSync!.summary;
+        _syncLive();
+        setState(() {});
+      },
+      history: (row) async {
+        final market = _accountMarket(row);
+        if (market == null) throw const FormatException('Market unavailable');
+        final frame = row['timeframe'] as String;
+        final bars = await _currentHistory(market, frame, paperOnly: true);
+        if (bars.isEmpty || !bars.any((bar) => bar.time == row['replayTime'])) {
+          throw const FormatException('Paper history incomplete');
+        }
+        return () {
+          _restoredPositions.remove(row['id']);
+          book.markPaperHistory(market, frame, bars);
+        };
+      },
+      reset: () => unawaited(_refreshCloud()),
+    );
+    _paperSync = sync;
+    _paperStatus.value = sync.status;
+    cloudClient.paperEvent = sync.event;
+    if (paused) sync.pause(true);
+    sync.start();
+  }
+
+  Widget _paperPanel() => ValueListenableBuilder<String>(
+    valueListenable: _paperStatus,
+    builder: (context, value, child) {
+      if (value.isEmpty) return const SizedBox.shrink();
+      final sync = _paperSync;
+      final archives = sync?.accounts.where((row) => row['active'] == false).toList() ?? [];
+      return ListTile(
+        dense: true,
+        title: const Text('Paper trading'),
+        subtitle: Text(value),
+        trailing: sync == null ? null : PopupMenuButton<String>(
+          tooltip: 'Paper controls',
+          onSelected: (choice) async {
+            if (choice == 'control') {
+              await sync.sync(takeControl: true);
+            } else if (choice == 'refresh') {
+              await sync.sync();
+            } else {
+              final archive = archives.firstWhere((row) => row['id'] == choice);
+              final confirm = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+                title: const Text('Activate archived account?'),
+                content: Text('Switch to ${archive['label']} (${archive['trades']} trades)? The current account will be archived.'),
+                actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+                  FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Activate'))],
+              ));
+              if (confirm == true) await sync.sync(activate: archive);
+            }
+          },
+          itemBuilder: (_) => [
+            if (!sync.writable) const PopupMenuItem(value: 'control', child: Text('Take control')),
+            const PopupMenuItem(value: 'refresh', child: Text('Refresh paper accounts')),
+            for (final row in archives) PopupMenuItem(value: row['id'] as String, enabled: sync.writable,
+              child: Text('Archive: ${row['label']} · ${row['trades']} trades · ${row['id'].toString().substring(0, 6)}')),
+          ],
+        ),
+      );
+    },
+  );
+  late final TvxCloudClient cloudClient = widget.app.cloudClient ?? TvxCloudClient(
     Uri.parse(tvxApiOrigin),
     maxResponseBytes: 2 * 1024 * 1024,
   );
@@ -564,7 +752,26 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final customMarkets = <String, Instrument>{};
   final scripts = <String, String>{};
   late final List<Instrument> overview;
-  late final List<_Pane> panes;
+  late List<_Pane> panes;
+  ({List<_Pane> panes, int active, String layout})? _liveWorkspace;
+  List<_Pane> get _workspacePanes => _liveWorkspace?.panes ?? panes;
+
+  void _enterReplayPane(_Pane next) {
+    _liveWorkspace ??= (panes: panes, active: active, layout: layout);
+    panes = [next];
+    layout = 'Single';
+    active = 0;
+    _bindStars();
+  }
+
+  void _restoreLivePanes() {
+    final live = _liveWorkspace;
+    if (live == null) return;
+    panes = live.panes;
+    active = live.active;
+    layout = live.layout;
+    _liveWorkspace = null;
+  }
   final watchlists = <String, Set<String>>{};
   final savedLayouts = <String, RowData>{};
   String listName = 'Watchlist';
@@ -572,6 +779,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final quotes = <String, List<Candle>>{};
   final busy = <String>{}, failed = <String>{}, folded = <String>{};
   final records = <String, String>{};
+  bool get autoSyncEnabled => records[_autoSyncRecord] != 'false';
   String get avatarStyle =>
       const [
         'tvx_mark',
@@ -583,12 +791,72 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final drawingTemplates = <DrawingTemplate>[];
   List<CalendarEvent> _economicCalendarEvents = const [];
   final Set<String> starredDrawingTools = {};
-  Timer? _favoriteSaveTimer;
+  final _starredFrames = <String>{};
+  final _starredStyles = <String>{};
+  final workspaceStatus = ValueNotifier<String>('');
+
+  void _bindStars({bool restore = false}) {
+    if (restore) {
+      final frames = {for (final pane in _workspacePanes) ...pane.starredFrames};
+      final styles = {for (final pane in _workspacePanes) ...pane.starredStyles};
+      _starredFrames..clear()..addAll(frames);
+      _starredStyles..clear()..addAll(styles);
+    }
+    for (final pane in {...panes, ..._workspacePanes}) {
+      pane.starredFrames = _starredFrames;
+      pane.starredStyles = _starredStyles;
+    }
+  }
   Set<String> _economicCalendarCurrencies = Set.of(defaultCalendarCurrencies);
   static const _economicCalendarTimezone = 'Local';
   int _economicCalendarGeneration = 0;
   final _visitedTabs = <int>{0};
   int tab = 0, active = 0;
+  bool _cloudAlertSyncRunning = false;
+  bool _cloudRefreshRunning = false;
+  bool _applyingCloudAlerts = false;
+  late final _cloudWorkspaceSyncTimer = CloudWorkspaceSyncScheduler(
+    sync: (manual, hydrate) =>
+        _performCloudWorkspaceSync(manual: manual, hydrate: hydrate),
+    canSync: (manual) => mounted && shouldRunCloudWorkspaceSync(
+      manual: manual,
+      autoSyncEnabled: autoSyncEnabled,
+      signedIn: cloudClient.signedIn,
+      replay: replay && _liveWorkspace == null,
+    ),
+  );
+  final _workspaceSyncQueue = CloudWorkspaceSyncQueue();
+  late Map<String, dynamic> _accountWorkspaces = Map<String, dynamic>.from(
+    widget.app.initial['accountWorkspaces'] as Map? ?? const {},
+  );
+  late Map? _guestWorkspace = widget.app.initial['guestWorkspace'] as Map?;
+  bool _guestActive = false;
+  String? _lastCloudWorkspaceFingerprint;
+  String? _workspaceSyncUserId;
+  String? get _activeWorkspaceUserId => _workspaceSyncUserId;
+  set _activeWorkspaceUserId(String? id) {
+    if (_workspaceSyncUserId == id) return;
+    if (id != null && _guestActive) {
+      _guestWorkspace = jsonDecode(jsonEncode(_localSnapshot()));
+      _guestActive = false;
+    }
+    _stopPaper();
+    _workspaceSyncUserId = id;
+    final snapshot = accountWorkspaceSnapshot(_accountWorkspaces, id);
+    _paperState = Map<String,dynamic>.from(snapshot?['paperSync'] as Map? ?? const {});
+    cloudClient.resetGeneration = snapshot?['resetGeneration'] as int? ?? 0;
+    _resetWrite = null;
+    _resetNeedsSave = false;
+    workspaceStatus.value = '';
+    _updateCloudConnection();
+    _lastCloudWorkspaceFingerprint = null;
+    _workspaceSyncQueue.activate(id);
+    _cloudWorkspaceSyncTimer.activate(id);
+    if (id != null) {
+      _workspaceSyncQueue.restore(id, snapshot?['workspaceDirty'] == true);
+    }
+  }
+  Map<String, dynamic>? _cloudWorkspaceBase;
   int symbolDirection = 1;
   String layout = 'Single', category = 'Overview';
   static const layouts = {
@@ -787,7 +1055,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
 
   List<Instrument> get watch => {
     for (final key in pinned)
-      _primaryFeed(catalog[key]!).key: _primaryFeed(catalog[key]!),
+      if (catalog[key] case final market?)
+        _primaryFeed(market).key: _primaryFeed(market),
   }.values.toList();
   List<Instrument> get cards {
     final markets = category == 'Overview'
@@ -812,26 +1081,27 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(
-      cloudClient
-          .restoreSession()
-          .then((_) {
-            if (mounted) setState(() => cloudUser = cloudClient.user);
-          })
-          .catchError((Object error) {
-            debugPrint('TVX session restore failed: $error');
-          }),
-    );
     final data = widget.app.initial;
     _telegramPromptShown = data['telegramPromptShown'] == true;
     catalog = {for (final m in widget.app.markets) m.key: m};
-    for (final raw in data['customMarkets'] ?? const []) {
+    for (final raw
+        in data['customMarkets'] is List
+            ? data['customMarkets'] as List
+            : const []) {
       final m = Instrument.fromJson(raw);
       if (m != null && !catalog.containsKey(m.key)) {
         catalog[m.key] = customMarkets[m.key] = m;
       }
     }
-    scripts.addAll(Map<String, String>.from(data['scripts'] ?? {}));
+    if (data['scripts'] is Map) {
+      scripts.addAll(
+        (data['scripts'] as Map).map(
+          (key, value) =>
+              MapEntry(key.toString(), value is String ? value : ''),
+        ),
+      );
+      scripts.removeWhere((_, source) => source.isEmpty);
+    }
     overview = [
       for (final key in [
         'Dukascopy:usa500idxusd',
@@ -846,14 +1116,15 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         if (catalog[key] case final market?) _primaryFeed(market),
       ...widget.app.markets.where((m) => m.provider == 'Dukascopy').take(4),
     ];
-    watchlists[listName] = data['watch'] == null
+    watchlists[listName] = data['watch'] is! List
         ? overview.take(8).map((m) => m.key).toSet()
         : (data['watch'] as List)
               .cast<String>()
               .where(catalog.containsKey)
               .toSet();
-    for (final e in (data['watchlists'] as Map? ?? {}).entries) {
-      watchlists[e.key] = (e.value as List)
+    for (final e in (data['watchlists'] as Map? ?? const {}).entries) {
+      if (e.key is! String || e.value is! List) continue;
+      watchlists[e.key as String] = (e.value as List)
           .cast<String>()
           .where(catalog.containsKey)
           .toSet();
@@ -871,21 +1142,47 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ..addAll(primary);
     }
     if (watchlists.containsKey(data['listName'])) listName = data['listName'];
-    savedLayouts.addAll(Map<String, RowData>.from(data['savedLayouts'] ?? {}));
-    panes = [
-      for (final i in [3, 0, 4, 5]) _Pane(overview[i]),
-    ];
-    if (data['panes'] != null) {
-      layout = data['layout'];
-      active = data['active'];
-      for (final (i, v) in (data['panes'] as List).indexed) {
-        if (i >= panes.length) break;
-        _restorePaneState(panes[i], Map<String, dynamic>.from(v));
+    if (data['savedLayouts'] is Map) {
+      for (final entry in (data['savedLayouts'] as Map).entries) {
+        if (entry.key is String && entry.value is Map) {
+          savedLayouts[entry.key as String] = Map<String, dynamic>.from(
+            entry.value as Map,
+          );
+        }
       }
     }
-    records.addAll(
-      ((data['records'] as Map?) ?? const {}).cast<String, String>(),
-    );
+    final savedPanes = data['panes'] is List
+        ? (data['panes'] as List)
+              .whereType<Map>()
+              .take(4)
+              .map((pane) => Map<String, dynamic>.from(pane))
+              .toList()
+        : <Map<String, dynamic>>[];
+    panes = savedPanes.isEmpty
+        ? [_Pane(overview.first)]
+        : [
+            for (final saved in savedPanes)
+              _Pane(catalog[saved['key']] ?? overview.first),
+          ];
+    if (savedPanes.isNotEmpty) {
+      final savedLayout = data['layout'];
+      layout = layouts.containsKey(savedLayout) ? savedLayout : 'Single';
+      active = data['active'] is int
+          ? (data['active'] as int).clamp(0, panes.length - 1)
+          : 0;
+      for (final (i, pane) in savedPanes.indexed) {
+        try {
+          _restorePaneState(panes[i], pane);
+        } catch (error) {
+          debugPrint('Ignoring invalid saved chart pane $i: $error');
+        }
+      }
+    }
+    for (final entry in (data['records'] as Map? ?? const {}).entries) {
+      if (entry.key is String && entry.value is String) {
+        records[entry.key as String] = entry.value as String;
+      }
+    }
     records.remove('tv_economic_calendar_base_url_v1');
     _restoreDrawingTemplates();
     final savedDrawingStars = records['tvx_starred_drawing_tools_v1'];
@@ -904,8 +1201,12 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       records['tv_economic_calendar_currencies_v1']?.split(','),
     );
     records.remove('tv_economic_calendar_country_v1');
-    if (data['book'] != null) {
-      book.restore(data['book']);
+    if (data['book'] is Map) {
+      try {
+        book.restore(Map<String, dynamic>.from(data['book'] as Map));
+      } catch (error) {
+        debugPrint('Ignoring invalid saved trading workspace: $error');
+      }
       _restoredPositions.addAll(
         _accounts.map((entry) => entry.$1['id'] as String),
       );
@@ -916,6 +1217,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         final saved = session['replayData'] ?? data['replay'];
         if (saved is Map) {
           try {
+            _enterReplayPane(_Pane(p.m));
             final chart = session['chartState'];
             if (chart is Map)
               _restorePaneState(p, Map<String, dynamic>.from(chart));
@@ -991,7 +1293,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
             _indicators(p);
           } catch (_) {
             cursor = null;
-            p.bars = [];
+            _restoreLivePanes();
             book.finishReplay(archive: false);
           }
         } else {
@@ -999,6 +1301,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         }
       }
     }
+    _bindStars(restore: true);
+    book.paperAccess = () => _activeWorkspaceUserId == null
+        ? !cloudClient.signedIn && (widget.app.initial['workspaceOwner'] == null || _guestActive)
+        : _paperSync?.writable ?? (cloudClient.signedIn && cloudClient.user?['paperSync'] != 1 && !_paperState.containsKey('known'));
     book.addListener(_bookChanged);
     unawaited(_loadEconomicCalendarEvents());
     _economicCalendarTimer = Timer.periodic(
@@ -1021,7 +1327,13 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       );
     }
     _refresh();
-    refresh = Timer.periodic(const Duration(seconds: 30), (_) => _refresh());
+    refresh = Timer.periodic(const Duration(seconds: 30), (_) {
+      _refresh();
+      unawaited(_refreshCloud());
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_restoreCloudSession());
+    });
     if (!_telegramPromptShown) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showTelegramWelcome();
@@ -1029,9 +1341,68 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _restoreCloudSession() async {
+    try {
+      final restoring = cloudClient.restoreSession();
+      final restoreGeneration = cloudClient.sessionGeneration;
+      await restoring;
+      if (!mounted) return;
+      if (restoreGeneration != cloudClient.sessionGeneration) {
+        if (!cloudClient.signedIn && cloudClient.sessionMessage != null) {
+          message(cloudClient.sessionMessage!);
+        }
+        return;
+      }
+      _activeWorkspaceUserId = cloudClient.user?['id'] as String?;
+      if (!cloudClient.signedIn && !cloudClient.requiresLogout) {
+        if (widget.app.initial['workspaceOwner'] != null) {
+          _restoreAccountSnapshot(_guestWorkspace ?? const {});
+        }
+        _guestActive = true;
+      }
+      final accountSnapshot = accountWorkspaceSnapshot(
+        _accountWorkspaces,
+        _activeWorkspaceUserId,
+      );
+      if (_activeWorkspaceUserId != null && !(replay && widget.app.initial['workspaceOwner'] == _activeWorkspaceUserId)) {
+        _restoreAccountSnapshot(accountSnapshot ?? const <String, dynamic>{});
+      }
+      _cloudWorkspaceBase =
+          accountSnapshot?['cloudBase'] is Map
+          ? Map<String, dynamic>.from(accountSnapshot!['cloudBase'] as Map)
+          : null;
+      setState(() => cloudUser = cloudClient.user);
+      if (cloudClient.signedIn) {
+        await _acceptReset(cloudClient.user!);
+        if (!mounted || restoreGeneration != cloudClient.sessionGeneration) return;
+        if (_paperSync == null) _startPaper();
+      }
+      if (cloudClient.sessionMessage != null) message(cloudClient.sessionMessage!);
+      if (cloudClient.signedIn && autoSyncEnabled) {
+        final accountId = cloudClient.user?['id'] as String?;
+        final generation = cloudClient.sessionGeneration;
+        try {
+          await syncWorkspace(hydrate: true);
+        } catch (error) {
+          debugPrint('TVX startup workspace sync failed: $error');
+        }
+        if (!_cloudSessionIsCurrent(accountId, generation)) return;
+        try {
+          await _syncCloudAlerts();
+        } catch (error) {
+          debugPrint('TVX startup alert sync failed: $error');
+        }
+      }
+    } catch (error) {
+      debugPrint('TVX session restore failed: $error');
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     paused = state != AppLifecycleState.resumed;
+    _paperSync?.pause(paused);
+    _updateCloudConnection();
     _queuePriceUpdate();
     if (paused) {
       play?.cancel();
@@ -1040,15 +1411,19 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     } else {
       _loadEconomicCalendarEvents();
       _refresh();
+      if (cloudClient.signedIn) unawaited(_refreshCloud());
     }
   }
 
   @override
   void dispose() {
+    _stopPaper();
+    _paperStatus.dispose();
     cloudClient.close();
     refresh?.cancel();
+    _cloudWorkspaceSyncTimer.dispose();
+    workspaceStatus.dispose();
     _economicCalendarTimer?.cancel();
-    _favoriteSaveTimer?.cancel();
     _dukaTimer?.cancel();
     _quotePaintTimer?.cancel();
     for (final timer in _dukaRetryTimers.values) {
@@ -1100,13 +1475,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   }
 
   void _restorePaneState(_Pane pane, RowData v) {
+    if (v['syncId'] is String) pane.syncId = v['syncId'];
+    pane.m = catalog[v['key']] ?? pane.m;
+    _restorePanePreferences(pane, v);
     pane
-      ..m = catalog[v['key']] ?? pane.m
-      ..frame = v['frame'] ?? pane.frame
-      ..style = v['style'] ?? (v['line'] == true ? 'Line' : 'Candles')
-      ..view.restorePaneFractions(v['paneSizes'])
-      ..hideTrades = v['hideTrades'] == true
-      ..showOtherDrawings = v['showOtherDrawings'] != false
       ..replayFrame =
           v['replayFrame'] is String &&
               timeframesFor(pane.m).contains(v['replayFrame'])
@@ -1118,8 +1490,34 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           .toSet()
       ..starredFrames = (v['starredFrames'] as List? ?? const [])
           .whereType<String>()
-          .where(timeframesFor(catalog[v['key']] ?? pane.m).contains)
           .toSet()
+      ..source = v['source'] ?? defaultPine
+      ..savedDrawings = {
+        for (final e in (v['savedDrawings'] as Map? ?? {}).entries)
+          e.key: [
+            for (final d in e.value)
+              ChartDrawing.fromJson(Map<String, dynamic>.from(d)),
+          ],
+      }
+      ..drawings = [
+        for (final l in v['lines'] as List? ?? const [])
+          ChartDrawing('trendline', [
+            for (final k in [0, 2])
+              ChartPoint(l[k].toInt(), l[k + 1].toDouble()),
+          ]),
+        for (final d in v['drawings'] as List? ?? const [])
+          ChartDrawing.fromJson(Map<String, dynamic>.from(d as Map)),
+      ];
+    pane.view.restoreViewport(v['viewport']);
+  }
+
+  void _restorePanePreferences(_Pane pane, RowData v) {
+    pane
+      ..frame = v['frame'] ?? pane.frame
+      ..style = v['style'] ?? (v['line'] == true ? 'Line' : 'Candles')
+      ..view.restorePaneFractions(v['paneSizes'])
+      ..hideTrades = v['hideTrades'] == true
+      ..showOtherDrawings = v['showOtherDrawings'] != false
       ..locked = v['locked'] == true
       ..snap45 = v['snap45'] == true
       ..pineBars = readPineBarLimit(v['pineBars'])
@@ -1145,27 +1543,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       ..magnet = v['magnet'] as bool? ?? false
       ..keepDrawing = v['keepDrawing'] as bool? ?? false
       ..hideDrawings = v['hideDrawings'] as bool? ?? false
-      ..pine = v['pine'] == true
-      ..source = v['source'] ?? defaultPine
-      ..savedDrawings = {
-        for (final e in (v['savedDrawings'] as Map? ?? {}).entries)
-          e.key: [
-            for (final d in e.value)
-              ChartDrawing.fromJson(Map<String, dynamic>.from(d)),
-          ],
-      }
+      ..pine = (v['pineEnabled'] ?? v['pine']) == true
       ..drawingTool = v['drawingTool'] ?? 'trendline'
-      ..scales = Map<String, String>.from(v['scales'] ?? {})
-      ..drawings = [
-        for (final l in v['lines'] as List? ?? const [])
-          ChartDrawing('trendline', [
-            for (final k in [0, 2])
-              ChartPoint(l[k].toInt(), l[k + 1].toDouble()),
-          ]),
-        for (final d in v['drawings'] as List? ?? const [])
-          ChartDrawing.fromJson(Map<String, dynamic>.from(d as Map)),
-      ];
-    pane.view.restoreViewport(v['viewport']);
+      ..scales = Map<String, String>.from(v['scales'] ?? {});
   }
 
   void _restoreAnnotations({RowData? savedSession, _Pane? target}) {
@@ -1175,8 +1555,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         book.sessions.where((s) => s['id'] == book.activeReplayId).firstOrNull;
     if (session == null) return;
     final native = session['nativeDrawings'] as List?;
+    item.savedDrawings.clear();
     item.drawings = [
-      ...item.drawings.where((d) => d.sessionId == null),
       if (native != null)
         for (final d in native)
           ChartDrawing.fromJson({
@@ -1226,7 +1606,603 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         }
       }
     }
-    save();
+    if (book.notifyingPaper) {
+      _paperSync?.edited();
+      unawaited(_persistLocalWorkspace());
+    } else if (!_applyingCloudAlerts) {
+      save();
+    }
+  }
+
+  Future<void> _syncCloudAlerts({bool manual = false}) async {
+    if ((!autoSyncEnabled && !manual) ||
+        _cloudAlertSyncRunning ||
+        !cloudClient.signedIn ||
+        !mounted || replay) {
+      return;
+    }
+    _cloudAlertSyncRunning = true;
+    final syncUserId = cloudClient.user?['id'] as String?;
+    final generation = cloudClient.sessionGeneration;
+    final reset = cloudClient.resetGeneration;
+    bool current() => _cloudSessionIsCurrent(syncUserId, generation) &&
+        cloudClient.resetGeneration == reset;
+    try {
+      var remote = await cloudClient.alerts();
+      if (!current()) return;
+      final before = jsonEncode(book.paper);
+      final localPending = [
+        for (final account in book.paper)
+          for (final action in account['priceActions'] as List? ?? const [])
+            if (action['kind'] == 'alert' &&
+                action['status'] == 'pending' &&
+                action['cloudAlertId'] == null)
+              (account, action),
+      ];
+      for (final (account, action) in localPending) {
+        final market = _accountMarket(account);
+        if (market == null || market.provider != 'Dukascopy') continue;
+        final direction = action['above'] == true ? 'above' : 'below';
+        final price = (action['price'] as num).toDouble();
+        final existing = remote.where((alert) {
+          final remotePrice = alert['target_price'];
+          return alert['status'] == 'active' &&
+              alert['market_id'] == market.key &&
+              alert['direction'] == direction &&
+              remotePrice is num &&
+              remotePrice.toDouble() == price;
+        }).firstOrNull;
+        if (existing != null && existing['id'] is String) {
+          action['cloudAlertId'] = existing['id'];
+          continue;
+        }
+        final result = await cloudClient.createAlert(
+          instrument: market.key,
+          position: direction,
+          price: price,
+          symbol: market.symbol,
+          note: 'Synced from TVX Android',
+        );
+        if (!current()) return;
+        action['cloudAlertId'] = result['id'];
+      }
+      if (localPending.isNotEmpty) remote = await cloudClient.alerts();
+      if (!current()) return;
+      final remoteIds = remote
+          .map((alert) => alert['id'])
+          .whereType<String>()
+          .toSet();
+      _applyingCloudAlerts = true;
+      var restoredMarkers = false;
+      for (final alert in remote) {
+        final id = alert['id'];
+        final marketId = alert['market_id'];
+        final symbol = alert['symbol'];
+        final direction = alert['direction'];
+        final price = alert['target_price'];
+        if (id is! String ||
+            marketId is! String ||
+            symbol is! String ||
+            direction is! String ||
+            price is! num) {
+          continue;
+        }
+        final market = catalog[marketId];
+        if (market == null || market.provider != 'Dukascopy') continue;
+        final localAction = book.addCloudAlert(
+          market: market,
+          id: id,
+          price: price.toDouble(),
+          above: direction == 'above',
+          createdAt: alert['created_at'] is String
+              ? DateTime.tryParse(
+                      alert['created_at'] as String,
+                    )?.toUtc().toIso8601String() ??
+                    DateTime.now().toUtc().toIso8601String()
+              : DateTime.now().toUtc().toIso8601String(),
+        );
+        if (localAction != null) {
+          restoredMarkers |= _ensureCloudAlertDrawing(market, localAction);
+          localAction['price'] = price.toDouble();
+          localAction['above'] = direction == 'above';
+          final isTriggered = alert['status'] == 'triggered';
+          if (isTriggered && localAction['status'] != 'triggered') {
+            localAction['status'] = 'triggered';
+          }
+          if (localAction['status'] == 'triggered' &&
+              localAction['triggeredAt'] == null &&
+              alert['triggered_at'] is String) {
+            localAction['triggeredAt'] = DateTime.tryParse(
+              alert['triggered_at'] as String,
+            )?.toUtc().toIso8601String();
+          }
+          final isLocallyTriggered = localAction['status'] == 'triggered';
+          for (final pane in panes) {
+            final index = pane.drawings.indexWhere(
+              (drawing) => drawing.original?['alertId'] == localAction['id'],
+            );
+            if (index >= 0) {
+              final drawing = pane.drawings[index];
+              pane.drawings[index] = ChartDrawing(
+                'hline',
+                [
+                  if (drawing.points.isNotEmpty)
+                    ChartPoint(drawing.points.first.time, price.toDouble())
+                  else
+                    ChartPoint(0, price.toDouble()),
+                ],
+                style: 'dotted',
+                color:
+                    isLocallyTriggered ||
+                        drawing.original?['alertStatus'] == 'triggered'
+                    ? 0xff8a9099
+                    : 0xffffc857,
+                original: {
+                  ...?drawing.original,
+                  'cloudAlertId': id,
+                  if (isLocallyTriggered) 'alertStatus': 'triggered',
+                },
+              );
+            }
+          }
+        }
+      }
+      for (final account in book.paper) {
+        final actions = account['priceActions'] as List? ?? const [];
+        for (final action in [...actions]) {
+          if (action['cloudAlertId'] is String &&
+              !remoteIds.contains(action['cloudAlertId']) &&
+              action['status'] != 'triggered') {
+            for (final pane in panes) {
+              pane.replaceDrawings([
+                for (final drawing in pane.drawings)
+                  if (drawing.original?['alertId'] != action['id']) drawing,
+              ]);
+            }
+            book.removeAction(account, action);
+          }
+        }
+      }
+      if (restoredMarkers || before != jsonEncode(book.paper)) {
+        _bookChanged();
+        if (mounted) setState(() {});
+        _applyingCloudAlerts = false;
+        await _persistLocalWorkspace(requireDurable: manual);
+      }
+    } catch (error) {
+      if (manual) rethrow;
+      debugPrint('TVX cloud alert sync failed (${error.runtimeType})');
+    } finally {
+      _applyingCloudAlerts = false;
+      _cloudAlertSyncRunning = false;
+    }
+  }
+
+  static const _cloudPaneKeys = {
+    'frame', 'style', 'paneSizes', 'drawingTool', 'scales', 'hideTrades',
+    'showOtherDrawings', 'locked', 'grid', 'monochrome', 'hidden', 'indicators',
+    'studyInputs', 'movedStudies', 'comparisonSymbols', 'disabledQt',
+    'qtDisplay', 'scaleMode', 'timezone', 'autoScale', 'crosshair', 'magnet',
+    'keepDrawing', 'hideDrawings', 'snap45', 'pineBars', 'pineEnabled',
+  };
+
+  Map<String, dynamic> _cloudSettings(Map value) {
+    final source = value['settings'] is Map ? value['settings'] as Map : value;
+    final rawPanes = source['panes'] ?? source['charts'];
+    final chartSettings = <String, dynamic>{};
+    final legacy = <String, Set<String>>{};
+    if (rawPanes is List) {
+      for (final (index, raw) in rawPanes.indexed) {
+        if (raw is! Map) continue;
+        chartSettings['$index'] = {
+          for (final key in _cloudPaneKeys)
+            if (raw.containsKey(key)) key: raw[key],
+        };
+        if (raw['starredFrames'] is List) {
+          legacy.putIfAbsent('timeframes', () => <String>{})
+              .addAll((raw['starredFrames'] as List).whereType<String>());
+        }
+        if (raw['starredStyles'] is List) {
+          legacy.putIfAbsent('chartStyles', () => <String>{})
+              .addAll((raw['starredStyles'] as List).whereType<String>());
+        }
+      }
+    } else if (rawPanes is Map) {
+      for (final index in const ['0', '1', '2', '3']) {
+        final raw = rawPanes[index];
+        if (raw is Map) {
+          chartSettings[index] = {
+            for (final key in _cloudPaneKeys)
+              if (raw.containsKey(key)) key: raw[key],
+          };
+        }
+      }
+    }
+    final rawRecords = source['records'];
+    final favorites = value['globalFavorites'] ?? source['globalFavorites'];
+    if (rawRecords is Map && rawRecords['tvx_starred_drawing_tools_v1'] is String) {
+      try {
+        final tools = jsonDecode(rawRecords['tvx_starred_drawing_tools_v1']);
+        if (tools is List) legacy['drawingTools'] = tools.whereType<String>().toSet();
+      } on FormatException {
+        debugPrint('TVX ignored malformed legacy drawing favorites');
+      }
+    }
+    return {
+      if (rawPanes is Map || rawPanes is List) 'panes': chartSettings,
+      if (rawRecords is Map)
+        'records': {
+          for (final entry in rawRecords.entries)
+            if (entry.key is String && entry.value is String &&
+                _isPortableCloudRecord(entry.key as String))
+              entry.key as String: entry.value as String,
+        },
+      if (favorites is Map || legacy.isNotEmpty)
+        'globalFavorites': {
+          for (final key in const ['timeframes', 'chartStyles', 'drawingTools'])
+            if ((favorites is Map && favorites[key] is List) || legacy.containsKey(key))
+              key: (favorites is Map && favorites[key] is List
+                  ? (favorites[key] as List).whereType<String>().toSet()
+                  : legacy[key]!).toList()..sort(),
+        },
+    };
+  }
+
+  RowData _captureCloudSettings([_WorkspaceIssues? issues]) => _workspaceProjection({
+    'backtests': book.sessions,
+    'charts': [for (final pane in _workspacePanes) pane.json()],
+    'activePane': _liveWorkspace?.active ?? active,
+    'layout': _liveWorkspace?.layout ?? layout,
+    'watchlists': watchlists.map((name, keys) => MapEntry(name, keys.toList())),
+    'listName': listName,
+    'watch': pinned.toList(),
+    'customMarkets': customMarkets.values.map((market) => market.toJson()).toList(),
+    'savedLayouts': savedLayouts,
+    'scripts': scripts,
+    'records': records,
+    'globalFavorites': {
+      'timeframes': _starredFrames.toList(),
+      'chartStyles': _starredStyles.toList(),
+      'drawingTools': starredDrawingTools.toList(),
+    },
+  }, issues: issues, local: true);
+
+  void _applyCloudSettings(Map<String, dynamic> settings, {bool initialize = false}) {
+    final incoming = settings['charts'] as List? ?? const [];
+    final markets = <String, Instrument>{};
+    for (final raw in settings['customMarkets'] as List? ?? const []) {
+      final market = Instrument.fromJson(raw);
+      if (market == null) throw const FormatException('Invalid cloud market');
+      markets[market.key] = market;
+    }
+    final available = settings.containsKey('customMarkets')
+        ? {for (final market in widget.app.markets) market.key: market, ...markets}
+        : catalog;
+    final staged = [if (initialize) for (final raw in incoming.take(4)) _nativePane(raw, available)];
+    final lists = <String, Set<String>>{
+      for (final entry in (settings['watchlists'] as Map? ?? const {}).entries)
+        entry.key as String: Set<String>.from(entry.value as List),
+    };
+    final layoutsByName = <String, RowData>{
+      for (final entry in (settings['savedLayouts'] as Map? ?? const {}).entries)
+        entry.key as String: Map<String, dynamic>.from(entry.value as Map),
+    };
+    final sources = Map<String, String>.from(settings['scripts'] as Map? ?? const {});
+    if (settings['backtests'] case final List sessions) {
+      final existing = {for (final row in book.sessions) row['id']: row};
+      final restored = <RowData>[];
+      for (final row in sessions.cast<RowData>()) {
+        final previous = existing[row['id']];
+        restored.add(previous != null && cloudSettingsEqual(portableBacktest(previous), row)
+            ? previous : row);
+      }
+      book.sessions..clear()..addAll(restored);
+    }
+    if (settings.containsKey('customMarkets')) {
+      customMarkets..clear()..addAll(markets);
+      catalog..clear()..addAll(available);
+    }
+    if (settings.containsKey('scripts')) scripts..clear()..addAll(sources);
+    if (settings.containsKey('savedLayouts')) savedLayouts..clear()..addAll(layoutsByName);
+    final watchChanged = lists.isNotEmpty && (settings['listName'] != listName ||
+        !cloudSettingsEqual(settings['watchlists'], {
+          for (final entry in watchlists.entries) entry.key: entry.value.toList(),
+        }));
+    if (lists.isNotEmpty) {
+      watchlists..clear()..addAll(lists);
+      listName = lists.containsKey(settings['listName']) ? settings['listName'] as String : lists.keys.first;
+    }
+    if (incoming.isNotEmpty && !_workspacePanes.any((pane) => pane.offline)) {
+      if (staged.isNotEmpty && _liveWorkspace == null) {
+        panes..clear()..addAll(staged);
+        if (layouts.containsKey(settings['layout'])) layout = settings['layout'] as String;
+        if (count > panes.length) layout = 'Single';
+        active = (settings['activePane'] as int? ?? active).clamp(0, count - 1);
+      } else {
+        for (final (index, pane) in _workspacePanes.take(incoming.length).indexed) {
+          final shared = _sharedPreferences(incoming[index]);
+          final current = {...pane.settingsJson(), 'source': pane.source, 'pine': pane.pine};
+          if (shared.entries.every((entry) => cloudSettingsEqual(current[entry.key], entry.value))) continue;
+          _restorePanePreferences(pane, {...current, ...shared});
+          pane.source = shared['source'] ?? pane.source;
+          if (pane.bars.isNotEmpty) unawaited(_indicators(pane));
+        }
+      }
+      _mirrorDrawings(_drawingGroups(incoming));
+    }
+    final cloudRecords = settings['records'];
+    if (cloudRecords is Map) {
+      records.removeWhere((key, _) => _isPortableCloudRecord(key));
+      records.addAll(Map<String, String>.from(cloudRecords));
+      _applyWorkspacePreferences();
+    }
+    final favorites = settings['globalFavorites'] as Map? ?? const {};
+    if (favorites['timeframes'] case final List frames) {
+      _starredFrames..clear()..addAll(frames.whereType<String>());
+    }
+    if (favorites['chartStyles'] case final List styles) {
+      _starredStyles..clear()..addAll(styles.whereType<String>().where(_chartStyles.contains));
+    }
+    _bindStars();
+    if (favorites['drawingTools'] is List) {
+      starredDrawingTools
+        ..clear()
+        ..addAll((favorites['drawingTools'] as List).whereType<String>()
+            .where((id) => drawingToolCatalog.any((tool) => tool.id == id)));
+      if (starredDrawingTools.isNotEmpty || records.containsKey('tvx_starred_drawing_tools_v1')) {
+        records['tvx_starred_drawing_tools_v1'] = jsonEncode(starredDrawingTools.toList()..sort());
+      }
+    }
+    if (watchChanged && (tab == 0 || tab == 2)) _refresh();
+  }
+
+  bool _cloudRefreshPending = false;
+
+  void _updateCloudConnection() {
+    if (paused || (!autoSyncEnabled && cloudClient.user?['paperSync'] != 1) || _workspaceSyncUserId == null ||
+        !cloudClient.signedIn) {
+      cloudClient.disconnectUpdates();
+      return;
+    }
+    cloudClient.connectUpdates(() {
+      if (_cloudRefreshRunning) {
+        _cloudRefreshPending = true;
+      } else {
+        unawaited(_refreshCloud());
+      }
+    });
+  }
+
+  Future<void> _refreshCloud() async {
+    if (!mounted || paused || !cloudClient.signedIn ||
+        _cloudRefreshRunning) {
+      return;
+    }
+    final accountId = _activeWorkspaceUserId;
+    final generation = cloudClient.sessionGeneration;
+    _cloudRefreshRunning = true;
+    unawaited(_paperSync?.sync());
+    try {
+      if (!autoSyncEnabled) {
+        try {
+          final user = await cloudClient.me();
+          if (_cloudSessionIsCurrent(accountId, generation) && user['id'] == accountId) {
+            await _acceptReset(user);
+          }
+        } catch (_) {
+          return;
+        }
+        return;
+      }
+      await syncWorkspace(hydrate: true);
+      if (_cloudSessionIsCurrent(accountId, generation)) await _syncCloudAlerts();
+    } finally {
+      _cloudRefreshRunning = false;
+      if (_cloudRefreshPending) {
+        _cloudRefreshPending = false;
+        unawaited(_refreshCloud());
+      }
+    }
+  }
+
+  @visibleForTesting
+  Future<void> syncWorkspace({bool manual = false, bool hydrate = false}) =>
+      _cloudWorkspaceSyncTimer.request(manual: manual, hydrate: hydrate);
+
+  Future<void> _performCloudWorkspaceSync({
+    bool manual = false,
+    bool hydrate = false,
+  }) async {
+    final accountId = _activeWorkspaceUserId;
+    if (accountId == null || !mounted) return;
+    final generation = cloudClient.sessionGeneration;
+    final wasDirty = _workspaceSyncQueue.isDirty(accountId);
+    final ticket = _workspaceSyncQueue.begin(accountId);
+    bool current() => _workspaceSyncQueue.isCurrent(ticket) &&
+        _cloudSessionIsCurrent(accountId, generation);
+    try {
+      await _finishResetWrite();
+      if (!current()) return;
+      final localIssues = _WorkspaceIssues();
+      final fingerprint = jsonEncode(_captureCloudSettings(localIssues));
+      if (!manual && !hydrate && !wasDirty &&
+          fingerprint == _lastCloudWorkspaceFingerprint) {
+        return;
+      }
+      final local = jsonDecode(fingerprint) as RowData;
+      workspaceStatus.value = 'Downloading workspace…';
+      if (wasDirty || manual) await _persistLocalWorkspace(requireDurable: true);
+      if (!current()) return;
+      final base = _cloudWorkspaceBase;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final response = await cloudClient.workspace(cached: attempt == 0 ? base : null);
+        if (!current() || (!manual && !autoSyncEnabled)) return;
+        final revision = response['revision'];
+        final raw = response['payload'];
+        if (revision is! int || revision < 0 || raw is! Map) {
+          throw const FormatException('Invalid cloud settings response');
+        }
+        if (await _acceptReset(response)) {
+          if (_cloudSessionIsCurrent(accountId, generation)) {
+            await _performCloudWorkspaceSync(manual: manual, hydrate: true);
+          }
+          return;
+        }
+        if (!current()) return;
+        if (response['unchanged'] == true && !wasDirty &&
+            !_workspaceSyncQueue.hasNewEdits(ticket) && !manual &&
+            fingerprint == _lastCloudWorkspaceFingerprint) {
+          workspaceStatus.value = _syncSummary(revision, raw, local);
+          return;
+        }
+        final issues = _WorkspaceIssues();
+        final remote = _workspaceProjection(raw, issues: issues);
+        final prior = base == null
+            ? _firstPullBase(local, remote)
+            : _workspaceProjection({
+                ...base,
+                if (base['charts'] is List && base['charts'].length > 4)
+                  'charts': (base['charts'] as List).take(4).toList(),
+              }, issues: _WorkspaceIssues());
+        void conflict() => message('Backtest conflict saved. Review copies in Backtest dashboard.');
+        final preserveActive = replay && book.activeReplayId != null;
+        final merged = revision == 0 ? Map<String, dynamic>.from(local)
+            : !wasDirty && !preserveActive ? <String, dynamic>{...local, ...remote}
+            : _mergeWorkspace(local, remote, prior, onBacktestConflict: conflict);
+        merged['backtests'] ??= local['backtests'];
+        if (preserveActive) {
+          final currentSession = (local['backtests'] as List).where((row) => row['id'] == book.activeReplayId).firstOrNull;
+          final sessions = merged['backtests'] as List;
+          final incoming = sessions.where((row) => row['id'] == book.activeReplayId).firstOrNull;
+          if (currentSession != null && !cloudSettingsEqual(currentSession, incoming)) {
+            final copies = TradingBook()..sessions.addAll([for (final row in sessions) if (row != incoming) row, currentSession]);
+            if (incoming != null) copies.sessions.addAll(copies.previewSessions([incoming]));
+            merged['backtests'] = copies.sessions;
+            conflict();
+          }
+        }
+        if (issues.sections.contains('backtests') && local['backtests'] is List) {
+          final sessions = merged['backtests'] as List;
+          final ids = {for (final row in sessions) row['id']};
+          merged['backtests'] = [...sessions, for (final row in local['backtests'])
+            if (!ids.contains(row['id'])) row];
+        }
+        if (_workspacePanes.any((pane) => pane.offline) && !cloudSettingsEqual(local['charts'], remote['charts'])) {
+          issues.reject('charts', 'Charts paused while an offline chart is open');
+        }
+        if (merged['watchlists'] is Map) {
+          merged['watch'] = merged['watchlists'][merged['listName']] ?? [];
+        }
+        var acknowledged = Map<String, dynamic>.from(raw);
+        var appliedRevision = revision;
+        final outgoing = Map<String, dynamic>.from(merged);
+        issues.preserve(outgoing, remote);
+        localIssues.preserve(outgoing, remote);
+        final repair = issues.repairCharts && !issues.sections.contains('charts') &&
+            !issues.sections.contains('savedLayouts') && localIssues.sections.isEmpty;
+        if (issues.repairCharts && !repair) {
+          issues.reject('charts', 'Chart recovery pending');
+        }
+        if (revision == 0 || repair || ((wasDirty || preserveActive) && !cloudSettingsEqual(outgoing, remote))) {
+          try {
+            issues.preserve(outgoing, raw);
+            localIssues.preserve(outgoing, raw);
+            final saved = await cloudClient.saveWorkspace(revision: revision, payload: {
+              'version': 1,
+              if (repair && !wasDirty) ...{
+                ...raw,
+                'charts': outgoing['charts'],
+                'savedLayouts': outgoing['savedLayouts'],
+                'activePane': outgoing['activePane'] ?? 0,
+                if (outgoing.containsKey('globalFavorites')) 'globalFavorites': outgoing['globalFavorites'],
+              } else ...outgoing,
+            });
+            if (!current()) return;
+            if ((saved['resetGeneration'] ?? 0) != cloudClient.resetGeneration) {
+              throw TvxCloudException(412);
+            }
+            acknowledged = Map<String, dynamic>.from(saved['payload'] as Map);
+            appliedRevision = saved['revision'] as int;
+          } on TvxCloudException catch (error) {
+            if (!current()) return;
+            if (![409, 412].contains(error.statusCode) || attempt == 2) rethrow;
+            continue;
+          }
+        }
+        if (!current()) return;
+        workspaceStatus.value = 'Applying workspace…';
+        final changed = _workspaceSyncQueue.hasNewEdits(ticket);
+        final latest = changed ? _captureCloudSettings(localIssues) : local;
+        final next = changed ? _mergeWorkspace(latest, merged, local, onBacktestConflict: conflict) : merged;
+        localIssues.preserve(next, const {});
+        final needsApply = !cloudSettingsEqual(latest, next);
+        final initialize = base == null && prior.containsKey('charts') &&
+            !changed && tab != 1 && !choosing && !_hasLocalView;
+        if (needsApply) setState(() => _applyCloudSettings(next, initialize: initialize));
+        final problems = {...issues.reasons, ...localIssues.reasons};
+        final applied = _captureCloudSettings();
+        final settled = !changed && problems.isEmpty;
+        final newBase = jsonDecode(jsonEncode(acknowledged)) as RowData;
+        if (wasDirty && problems.isNotEmpty) {
+          issues.preserve(newBase, base ?? const {});
+          localIssues.preserve(newBase, base ?? const {});
+        }
+        if (needsApply || changed || wasDirty || _lastCloudWorkspaceFingerprint == null ||
+            !cloudSettingsEqual(newBase, base)) {
+          await _persistLocalWorkspace(requireDurable: true, cloudBase: newBase, synced: settled);
+          if (!current()) return;
+        }
+        _cloudWorkspaceBase = newBase;
+        _lastCloudWorkspaceFingerprint = null;
+        if (settled && _workspaceSyncQueue.acknowledge(ticket)) {
+          _lastCloudWorkspaceFingerprint = jsonEncode(applied);
+          workspaceStatus.value = _syncSummary(appliedRevision, acknowledged, applied);
+        } else {
+          final status = problems.isEmpty ? 'New edits pending sync' :
+              'Partially synced — ${problems.join('; ')}. Retry sync.';
+          workspaceStatus.value = '$status\n${workspaceCounts(acknowledged, applied)}';
+        }
+        return;
+      }
+    } catch (error) {
+      if (!current() && error is TvxCloudException && error.statusCode == 412) return;
+      if (current()) {
+        _lastCloudWorkspaceFingerprint = null;
+        if (wasDirty) _workspaceSyncQueue.markDirty(accountId);
+        final reason = error is TvxCloudException ? 'HTTP ${error.statusCode}' :
+            error is FormatException ? 'invalid workspace data' : 'could not download or save changes';
+        workspaceStatus.value = 'Sync failed — $reason. Retry sync.';
+      }
+      debugPrint('TVX cloud settings sync failed (${error.runtimeType})');
+      if (manual) rethrow;
+    }
+  }
+
+  String _syncSummary(int revision, Map cloud, Map local) =>
+      'Synced successfully — revision $revision\n${workspaceCounts(cloud, local)}';
+
+  bool _ensureCloudAlertDrawing(Instrument market, RowData action) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final price = (action['price'] as num).toDouble();
+    var added = false;
+    for (final pane in panes.where((item) => item.m.key == market.key)) {
+      if (pane.drawings.any((drawing) => drawing.original?['alertId'] == action['id'])) {
+        continue;
+      }
+      pane.drawings.add(ChartDrawing(
+        'hline',
+        [ChartPoint(now, price)],
+        color: 0xffffc857,
+        style: 'dotted',
+        original: {
+          'alert': true,
+          'alertId': action['id'],
+          'cloudAlertId': action['cloudAlertId'],
+        },
+      ));
+      added = true;
+    }
+    return added;
   }
 
   void _captureReplay() {
@@ -1241,7 +2217,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     book.captureReplaySession(
       id,
       chartState: {
-        ...p.json(),
+        ...(p.json()..remove('drawings')..remove('savedDrawings')),
         'historyBefore': p.historyBefore,
         'historyExhausted': p.historyExhausted,
         'comparisonBars': {
@@ -1306,38 +2282,161 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   ];
 
   void save() {
-    _favoriteSaveTimer?.cancel();
-    _favoriteSaveTimer = null;
+    _bindStars();
+    if (_activeWorkspaceUserId != null && _liveWorkspace == null) _shareLocalDrawings();
     _captureReplay();
     if (!replay) replaySnapshot = null;
-    widget.app.store
-        ?.write({
-          'watch': pinned.toList(),
-          'watchlists': watchlists.map(
-            (name, keys) => MapEntry(name, keys.toList()),
-          ),
-          'listName': listName,
-          'savedLayouts': savedLayouts,
-          'customMarkets': customMarkets.values.map((m) => m.toJson()).toList(),
-          'scripts': scripts,
-          'layout': layout,
-          'active': active,
-          'panes': panes.map((p) => p.json()).toList(),
-          'book': book.toWorkspaceJson(),
-          'records': records,
-          'telegramPromptShown': _telegramPromptShown,
-          if (replay)
-            'replay': {
-              'cursor': cursor,
-              'offline': p.offline,
-              'csvId': p.csvId,
-              'bars': replaySnapshot ??= [
-                for (final b in p.bars)
-                  [b.time, b.open, b.high, b.low, b.close, b.volume],
-              ],
-            },
-        })
-        .catchError((Object e) => message('Could not save workspace. $e'));
+    final accountId = _activeWorkspaceUserId;
+    if (accountId != null) _workspaceSyncQueue.markDirty(accountId);
+    unawaited(_persistLocalWorkspace());
+    _cloudWorkspaceSyncTimer.schedule();
+  }
+
+  RowData _localSnapshot() => {
+    'watch': pinned.toList(),
+    'watchlists': watchlists.map((name, keys) => MapEntry(name, keys.toList())),
+    'listName': listName,
+    'savedLayouts': savedLayouts,
+    'customMarkets': customMarkets.values.map((market) => market.toJson()).toList(),
+    'scripts': scripts,
+    'layout': _liveWorkspace?.layout ?? layout,
+    'active': _liveWorkspace?.active ?? active,
+    'panes': _workspacePanes.map((pane) => pane.json()).toList(),
+    'records': records,
+    'book': book.toWorkspaceJson(),
+    if (_activeWorkspaceUserId != null) 'paperSync': _paperState,
+  };
+
+  Future<void> _persistLocalWorkspace({bool requireDurable = false, RowData? cloudBase, bool synced = false}) async {
+    final accountId = _activeWorkspaceUserId;
+    final reset = cloudClient.resetGeneration;
+    final snapshot = _localSnapshot();
+    final accountWorkspaces = Map<String, dynamic>.from(_accountWorkspaces);
+    if (accountId is String) {
+      saveAccountWorkspaceSnapshot(accountWorkspaces, accountId, {
+        ...snapshot,
+        'resetGeneration': reset,
+        'workspaceDirty': !synced && _workspaceSyncQueue.isDirty(accountId),
+        if (cloudBase != null || _cloudWorkspaceBase != null) 'cloudBase': cloudBase ?? _cloudWorkspaceBase,
+      });
+    }
+    try {
+      await widget.app.store?.write({
+        ...snapshot,
+        if (accountId != null) 'workspaceOwner': accountId,
+        if (_guestWorkspace != null) 'guestWorkspace': _guestWorkspace,
+        'accountWorkspaces': accountWorkspaces,
+        'telegramPromptShown': _telegramPromptShown,
+        if (replay)
+          'replay': {
+            'cursor': cursor,
+            'offline': p.offline,
+            'csvId': p.csvId,
+            'bars': replaySnapshot ??= [
+              for (final b in p.bars)
+                [b.time, b.open, b.high, b.low, b.close, b.volume],
+            ],
+          },
+      });
+      if (accountId != null && accountId == _activeWorkspaceUserId &&
+          reset == cloudClient.resetGeneration) {
+        _accountWorkspaces = accountWorkspaces;
+      }
+    } catch (_) {
+      message('Could not save workspace. Retry before logging out.');
+      if (requireDurable) rethrow;
+    }
+  }
+
+  void _applyWorkspacePreferences() {
+    _restoreDrawingTemplates();
+    _economicCalendarCurrencies = validCalendarCurrencies(
+      records['tv_economic_calendar_currencies_v1']?.split(','),
+    );
+    DisplayScaleHost.controllerOf(context).value = parseDisplayScale(records[displayScaleRecordKey]);
+  }
+
+  bool _hasLocalView = false;
+
+  void _restoreAccountSnapshot(Map snapshot) {
+    _restoreLivePanes();
+    cursor = null;
+    choosing = selectingReplayCandle = false;
+    final autoSync = records[_autoSyncRecord];
+    watchlists.clear();
+    listName = snapshot['listName'] is String
+        ? snapshot['listName'] as String
+        : 'Watchlist';
+    final storedWatchlists = snapshot['watchlists'] as Map? ?? const {};
+    for (final entry in storedWatchlists.entries) {
+      if (entry.key is String && entry.value is List) {
+        watchlists[entry.key as String] = (entry.value as List)
+            .whereType<String>()
+            .toSet();
+      }
+    }
+    watchlists.putIfAbsent(listName, () => <String>{});
+    savedLayouts
+      ..clear()
+      ..addAll(
+        (snapshot['savedLayouts'] as Map? ?? const {}).map(
+          (key, value) =>
+              MapEntry(key as String, Map<String, dynamic>.from(value as Map)),
+        ),
+      );
+    scripts
+      ..clear()
+      ..addAll(
+        Map<String, String>.from(snapshot['scripts'] as Map? ?? const {}),
+      );
+    catalog
+      ..clear()
+      ..addAll({for (final market in widget.app.markets) market.key: market});
+    customMarkets.clear();
+    for (final raw in snapshot['customMarkets'] as List? ?? const []) {
+      final market = Instrument.fromJson(raw);
+      if (market != null) {
+        customMarkets[market.key] = catalog[market.key] = market;
+      }
+    }
+    records
+      ..clear()
+      ..addAll(
+        Map<String, String>.from(snapshot['records'] as Map? ?? const {}),
+      );
+    if (autoSync != null) records[_autoSyncRecord] = autoSync;
+    starredDrawingTools.clear();
+    final stars = records['tvx_starred_drawing_tools_v1'];
+    if (stars != null) {
+      try {
+        starredDrawingTools.addAll((jsonDecode(stars) as List).whereType<String>());
+      } catch (_) {}
+    }
+    _applyWorkspacePreferences();
+    if (snapshot['book'] is Map) {
+      book.restore(Map<String, dynamic>.from(snapshot['book'] as Map));
+    } else {
+      book.restore(TradingBook().toWorkspaceJson());
+    }
+    final rawPanes = snapshot['panes'] as List? ?? const [];
+    _hasLocalView = rawPanes.isNotEmpty;
+    final restored = <_Pane>[];
+    for (final raw in rawPanes.take(4)) {
+      if (raw is! Map) continue;
+      try {
+        restored.add(_nativePane(Map<String, dynamic>.from(raw), catalog));
+      } catch (_) {}
+    }
+    panes
+      ..clear()
+      ..addAll(restored.isNotEmpty ? restored : [_Pane(overview.first)]);
+    _bindStars(restore: true);
+    _shareLocalDrawings();
+    layout = layouts.containsKey(snapshot['layout'])
+        ? snapshot['layout'] as String
+        : 'Single';
+    if (count > panes.length) layout = 'Single';
+    active = (snapshot['active'] as int? ?? 0).clamp(0, count - 1);
   }
 
   void _showTelegramWelcome() {
@@ -1373,86 +2472,170 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     save();
   }
 
+  bool _cloudSessionIsCurrent(String? accountId, int generation) =>
+      mounted && cloudClient.signedIn &&
+      generation == cloudClient.sessionGeneration &&
+      accountId == cloudClient.user?['id'] &&
+      accountId == _activeWorkspaceUserId;
+
+  Future<void> signedInCloudAccount() async {
+    final accountId = cloudClient.user?['id'] as String?;
+    final generation = cloudClient.sessionGeneration;
+    _activeWorkspaceUserId = accountId;
+    final cached = accountWorkspaceSnapshot(_accountWorkspaces, accountId);
+    _cloudWorkspaceBase = cached?['cloudBase'] is Map
+        ? Map<String, dynamic>.from(cached!['cloudBase'] as Map)
+        : null;
+    _restoreAccountSnapshot(cached ?? const <String, dynamic>{});
+    if (mounted) setState(() {});
+    await _acceptReset(cloudClient.user!);
+    if (!_cloudSessionIsCurrent(accountId, generation)) return;
+    if (_paperSync == null) _startPaper();
+    if (!autoSyncEnabled) return;
+    await syncWorkspace(hydrate: true);
+    if (!_cloudSessionIsCurrent(accountId, generation)) return;
+    await _syncCloudAlerts();
+  }
+
+  Future<void>? _resetWrite;
+  bool _resetNeedsSave = false;
+
+  Future<bool> _acceptReset(Map response) async {
+    final account = _activeWorkspaceUserId;
+    final next = response['resetGeneration'] ?? 0;
+    if (next is! int || next < cloudClient.resetGeneration) {
+      throw const FormatException('Stale account generation');
+    }
+    if (account == null || account != cloudClient.user?['id']) return false;
+    if (next == cloudClient.resetGeneration) {
+      await _finishResetWrite();
+      return false;
+    }
+    _stopPaper();
+    _paperState = {};
+    cloudClient.resetGeneration = next;
+    _workspaceSyncQueue.discard(account);
+    _cloudWorkspaceSyncTimer.cancel();
+    _cloudWorkspaceBase = null;
+    _lastCloudWorkspaceFingerprint = null;
+    _accountWorkspaces.remove(account);
+    play?.cancel();
+    setState(() {
+      cursor = null;
+      replaySnapshot = null;
+      _backtestSettings = null;
+      _forwardAfter = null;
+      choosing = selectingReplayCandle = false;
+      _restoredPositions.clear();
+      _restoreAccountSnapshot(const {});
+    });
+    _resetNeedsSave = true;
+    _resetWrite = null;
+    await _finishResetWrite();
+    if (mounted && account == _activeWorkspaceUserId) _startPaper();
+    return true;
+  }
+
+  Future<void> _finishResetWrite() async {
+    if (!_resetNeedsSave) return;
+    final pending = _resetWrite;
+    if (pending != null) return pending;
+    workspaceStatus.value = 'Saving account reset…';
+    final write = _persistLocalWorkspace(requireDurable: true);
+    _resetWrite = write;
+    bool current() => mounted && identical(_resetWrite, write);
+    try {
+      await write;
+      if (current()) {
+        _resetNeedsSave = false;
+        workspaceStatus.value = 'Account data reset. Login and Telegram link kept.';
+        _refresh();
+      }
+    } catch (_) {
+      if (current()) workspaceStatus.value = 'Cloud reset complete. Local save failed. Retry sync.';
+      rethrow;
+    } finally {
+      if (current()) _resetWrite = null;
+    }
+  }
+
+  Future<void> resetAccountData(String password, String confirmation) async {
+    final account = _activeWorkspaceUserId;
+    final session = cloudClient.sessionGeneration;
+    if (account == null || !_cloudSessionIsCurrent(account, session)) return;
+    final expected = cloudClient.resetGeneration + 1;
+    final response = await cloudClient.resetAccount(password, confirmation);
+    if (!_cloudSessionIsCurrent(account, session)) return;
+    if (response['resetGeneration'] != expected || response['revision'] is! int) {
+      throw const FormatException('Reset not acknowledged');
+    }
+    await _acceptReset(response);
+  }
+
+  Future<void> signOutCloudAccount() async {
+    await _paperSync?.release();
+    await _persistLocalWorkspace(requireDurable: true);
+    await cloudClient.logout();
+    _activeWorkspaceUserId = null;
+    _lastCloudWorkspaceFingerprint = null;
+    _cloudWorkspaceBase = null;
+    if (mounted) {
+      setState(() {
+        cloudUser = null;
+        play?.cancel();
+        cursor = null;
+        replaySnapshot = null;
+        choosing = selectingReplayCandle = false;
+        _restoreAccountSnapshot(_guestWorkspace ?? const {});
+        _guestActive = true;
+      });
+    }
+  }
+
+  Future<void> manualSyncCloudWorkspace() async {
+    final accountId = _activeWorkspaceUserId;
+    final generation = cloudClient.sessionGeneration;
+    await syncWorkspace(manual: true);
+    if (_cloudSessionIsCurrent(accountId, generation)) {
+      await _syncCloudAlerts(manual: true);
+    }
+  }
+
   Future<void> cloudAccount() async {
-    final data = <String, Object?>{
-      'version': 1,
-      'charts': [for (final pane in panes) pane.json()],
-      'indicators': {
-        for (final pane in panes)
-          pane.m.key: {
-            'timeframe': pane.frame,
-            'active': pane.activeIndicators.toList(),
-            'inputs': pane.inputs,
-            'hidden': pane.hidden.toList(),
-            'moved': pane.moved.toList(),
-          },
-      },
-      'scripts': Map<String, String>.of(scripts),
-    };
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => CloudAccountScreen(
           client: cloudClient,
-          workspace: data,
+          workspace: _captureCloudSettings,
+          workspaceStatus: workspaceStatus,
+          paperPanel: _paperPanel(),
           avatarStyle: avatarStyle,
           onAvatarStyleChanged: (style) {
             setState(() => records['tvx_avatar_style_v1'] = style);
             save();
           },
-          onRestore: (remote) {
-            if (replay) {
-              throw StateError('Exit backtest replay before restoring charts.');
-            }
-            if (remote['version'] != 1 || remote['charts'] is! List) {
-              throw const FormatException('Unsupported cloud workspace format');
-            }
-            final rawCharts = remote['charts'] as List;
-            if (rawCharts.isEmpty || rawCharts.length > 4) {
-              throw const FormatException(
-                'Cloud workspace has an invalid chart count',
-              );
-            }
-            final restored = [
-              for (final raw in rawCharts)
-                if (raw is Map)
-                  _importPane(Map<String, dynamic>.from(raw), catalog)
-                else
-                  throw const FormatException('Cloud chart data is invalid'),
-            ];
-            final rawScripts = remote['scripts'];
-            if (rawScripts is! Map || rawScripts.length > 200) {
-              throw const FormatException('Cloud Pine library is invalid');
-            }
-            final restoredScripts = <String, String>{};
-            for (final entry in rawScripts.entries) {
-              if (entry.key is! String ||
-                  (entry.key as String).trim().isEmpty ||
-                  entry.key.length > 100 ||
-                  entry.value is! String ||
-                  (entry.value as String).length > 128000 ||
-                  (entry.value as String).contains('\x00')) {
-                throw const FormatException('Cloud Pine script is invalid');
-              }
-              restoredScripts[entry.key as String] = entry.value as String;
-            }
-            change(() {
-              panes
-                ..clear()
-                ..addAll(restored);
-              scripts
-                ..clear()
-                ..addAll(restoredScripts);
-              active = 0;
-              layout = switch (restored.length) {
-                1 => 'Single',
-                2 => 'Side by side',
-                3 => 'Three charts',
-                _ => '2 x 2',
-              };
-            });
-          },
+          onRestore: (_) => manualSyncCloudWorkspace(),
           onSessionChanged: (user) {
+            if (user?['id'] != cloudClient.user?['id']) return;
+            _activeWorkspaceUserId = user?['id'] as String?;
             if (mounted) setState(() => cloudUser = user);
+          },
+          onSignedIn: signedInCloudAccount,
+          onSignedOut: signOutCloudAccount,
+          onManualSync: manualSyncCloudWorkspace,
+          onReset: resetAccountData,
+          autoSyncEnabled: autoSyncEnabled,
+          onAutoSyncChanged: (enabled) {
+            setState(() {
+              records[_autoSyncRecord] = enabled ? 'true' : 'false';
+            });
+            unawaited(_persistLocalWorkspace());
+            _updateCloudConnection();
+            if (enabled && cloudClient.signedIn) {
+              unawaited(() async {
+                await _refreshCloud();
+              }());
+            }
           },
         ),
       ),
@@ -1513,26 +2696,42 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
               subtitle: Text(
                 '${account['label']} · ${action['timeframe']} · ${isReplay ? 'Replay' : 'Paper'} · ${action['status']}',
               ),
+              onTap: action['kind'] == 'alert' && !isReplay
+                  ? () {
+                      final market = _accountMarket(account);
+                      if (market == null) {
+                        message('Instrument unavailable');
+                        return;
+                      }
+                      open(market, frame: account['timeframe'] as String?);
+                    }
+                  : null,
               trailing: IconButton(
                 tooltip: 'Delete',
                 icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                onPressed: () {
+                onPressed: () async {
                   final id = action['id'];
                   if (action['kind'] == 'alert') {
-                    for (final pane in panes) {
-                      final drawing = pane.drawings
-                          .where((d) => d.original?['alertId'] == id)
-                          .firstOrNull;
-                      final cloudId = drawing?.original?['cloudAlertId'];
-                      if (cloudId is String && cloudClient.signedIn) {
-                        unawaited(
-                          cloudClient.deleteAlert(cloudId).catchError((
-                            Object error,
-                          ) {
-                            message('Could not delete cloud alert: $error');
-                          }),
-                        );
+                    final cloudId =
+                        action['cloudAlertId'] ??
+                        panes.expand((pane) => pane.drawings)
+                            .where((d) => d.original?['alertId'] == id)
+                            .firstOrNull
+                            ?.original?['cloudAlertId'];
+                    if (cloudId is String && cloudClient.signedIn) {
+                      final accountId = _activeWorkspaceUserId;
+                      final generation = cloudClient.sessionGeneration;
+                      try {
+                        await cloudClient.deleteAlert(cloudId);
+                      } catch (error) {
+                        if (_cloudSessionIsCurrent(accountId, generation)) {
+                          message('Could not delete cloud alert: $error');
+                        }
+                        return;
                       }
+                      if (!_cloudSessionIsCurrent(accountId, generation)) return;
+                    }
+                    for (final pane in panes) {
                       pane.replaceDrawings([
                         for (final d in pane.drawings)
                           if (d.original?['alertId'] != id) d,
@@ -1555,6 +2754,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   }
 
   Future<void> _confirmClearAllAlerts() async {
+    final generation = cloudClient.sessionGeneration;
+    final reset = cloudClient.resetGeneration;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1576,9 +2777,11 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || reset != cloudClient.resetGeneration ||
+        generation != cloudClient.sessionGeneration) return;
     try {
       if (cloudClient.signedIn) await cloudClient.clearAlerts();
+      if (!mounted || generation != cloudClient.sessionGeneration || reset != cloudClient.resetGeneration) return;
       book.clearAllAlerts();
       for (final pane in panes) {
         pane.replaceDrawings([
@@ -1767,10 +2970,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     message('Renamed drawing template “$nextName”');
   }
 
-  void _scheduleFavoriteSave() {
-    _favoriteSaveTimer?.cancel();
-    _favoriteSaveTimer = Timer(const Duration(milliseconds: 300), save);
-  }
+  void _scheduleFavoriteSave() => save();
 
   final _priceUpdates = ValueNotifier<int>(0);
   bool _priceUpdateQueued = false;
@@ -1829,6 +3029,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   }
 
   void _pollDuka() {
+    if (!paused && mounted && _paperSync?.writable == true) {
+      _pollBackgroundPaper();
+    }
     if (!_live) return;
     if (tab == 0 || tab == 2) {
       for (final market in _visibleQuoteMarkets) {
@@ -1854,6 +3057,38 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
     for (final group in groups.values) {
       _dukaTick(group);
+    }
+  }
+
+  final _paperCursors = <String,int>{};
+  final _paperTicks = <String>{};
+
+  void _pollBackgroundPaper() {
+    final sync = _paperSync;
+    for (final (account, market, frame) in _accounts.toList()) {
+      if (market.provider != 'Dukascopy' || !hasPaperTrades(account)) continue;
+      final id = account['id'] as String;
+      if (_live && tab == 1 && panes.take(count).any((pane) => pane.m.key == market.key && pane.frame == frame && !pane.offline)) {
+        _paperCursors.remove(id);
+        continue;
+      }
+      if (_paperRequests.contains(id) || !_paperTicks.add(id)) continue;
+      final since = _paperCursors.putIfAbsent(id, () => DateTime.now().millisecondsSinceEpoch);
+      unawaited(() async {
+        try {
+          final ticks = await (widget.app.dukaSource ?? fetchDukaTicks)(market, since);
+          if (!mounted || sync != _paperSync || !book.canExecutePaper || ticks.isEmpty ||
+              !book.paper.contains(account) || _paperCursors[id] != since || _paperRequests.contains(id)) return;
+          final row = account['replayBar'];
+          final bar = Candle(row['time'],row['open'].toDouble(),row['high'].toDouble(),row['low'].toDouble(),row['close'].toDouble(),row['volume'].toDouble());
+          book.markPaperHistory(market,frame,dukaUpdates(bar,frame,ticks,since));
+          _paperCursors[id] = max(since,ticks.last.timeMs);
+        } catch (_) {
+          if (mounted && book.paper.contains(account)) unawaited(_refreshPaper(account));
+        } finally {
+          _paperTicks.remove(id);
+        }
+      }());
     }
   }
 
@@ -1957,13 +3192,13 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   void _syncLive() {
     if (_binance == null) return;
     _binance!.subscribe({
-      if (!paused && !choosing && !replay) ...[
+      if (!paused) ...[
         for (final (_, market, frame) in _accounts)
           if (market.provider == 'Binance') ...[
             binanceChannel(market, frame),
             '${market.id.toLowerCase()}@trade',
           ],
-        if (tab == 1)
+        if (tab == 1 && _live)
           for (final pane in panes.take(count))
             if (!pane.offline && pane.m.provider == 'Binance') ...[
               binanceChannel(pane.m, pane.frame),
@@ -1990,7 +3225,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   // Trades drive the close and intrabar stops. The exchange's cumulative
   // kline owns volume, so a trade arriving twice cannot inflate it.
   void _onTrade(String pair, int ms, double price) {
-    if (!_live) return;
+    if (!mounted || paused) return;
     final seen = <String>{};
     void apply(Instrument m, String frame, Candle? previous) {
       if (m.provider != 'Binance' ||
@@ -2018,7 +3253,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       _onKline(binanceChannel(m, frame), bar);
     }
 
-    if (tab == 1) {
+    if (tab == 1 && _live) {
       for (final pane in panes.take(count)) {
         if (!pane.offline) apply(pane.m, pane.frame, pane.bars.lastOrNull);
       }
@@ -2043,8 +3278,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   }
 
   void _onKline(String channel, Candle bar) {
-    if (!mounted || paused || choosing || replay) return;
-    if (tab == 1) {
+    if (!mounted || paused) return;
+    if (tab == 1 && _live) {
       for (final pane in panes.take(count)) {
         if (pane.offline ||
             pane.m.provider != 'Binance' ||
@@ -2094,7 +3329,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       if (m.provider != 'Binance' ||
           binanceChannel(m, f) != channel ||
           _paperRequests.contains(a['id']) ||
-          tab == 1 &&
+          _live && tab == 1 &&
               panes
                   .take(count)
                   .any(
@@ -2136,7 +3371,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   void _refresh() {
     if (paused || !mounted) return;
     _syncLive();
-    if (!replay && !choosing) {
+    if (book.canExecutePaper || _live) {
       for (final account in book.paper) {
         if (account['status'] == 'active' && TradingBook.hasActivity(account)) {
           _refreshPaper(account);
@@ -2163,7 +3398,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     final frame = account['timeframe'] as String;
     final market = _accountMarket(account);
     if (market == null ||
-        tab == 1 &&
+        _live && tab == 1 &&
             panes
                 .take(count)
                 .any(
@@ -2176,11 +3411,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     if (!_paperRequests.add(id)) return;
     final revision = account['updatedAt'];
     try {
-      final bars = await _currentHistory(market, frame);
+      final bars = await _currentHistory(market, frame, paperOnly: true);
       if (mounted &&
           !paused &&
-          !replay &&
-          !choosing &&
           account['updatedAt'] == revision &&
           book.paper.contains(account)) {
         book.markPaperHistory(market, frame, bars);
@@ -2202,7 +3435,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
   }
 
-  Future<List<Candle>> _currentHistory(Instrument market, String frame) async {
+  Future<List<Candle>> _currentHistory(Instrument market, String frame, {bool paperOnly = false}) async {
     final latest = await widget.app.history(market, frame);
     final start = book.paperHistoryStart(market, frame);
     if (start == null || latest.isEmpty || latest.first.time <= start) {
@@ -2212,7 +3445,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     // provider's market closures and never manufacture missing intervals.
     final pages = [latest];
     while (pages.last.first.time > start) {
-      if (!mounted || paused || replay || choosing) return const [];
+      if (!mounted || paused || !paperOnly && (replay || choosing)) return const [];
       final before = pages.last.first.time;
       if (pages.length >= 64) {
         throw const FormatException(
@@ -2550,6 +3783,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   }
 
   void open(Instrument m, {String? frame}) {
+    if (choosing && !replay) exitReplay();
     if (replay) {
       message('Exit the backtest before changing the chart.');
       return;
@@ -2559,7 +3793,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     change(() {
       choosing = false;
       selectingReplayCandle = false;
-      panes[active] = _Pane(m)
+      _hasLocalView = true;
+      panes[active] = _Pane(m, syncId: prev.syncId)
         ..frame =
             frame ?? (timeframesFor(m).contains(prev.frame) ? prev.frame : '5m')
         ..source = prev.source
@@ -2583,15 +3818,62 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ..keepDrawing = prev.keepDrawing
         ..hideDrawings = prev.hideDrawings
         ..hideTrades = prev.hideTrades
-        ..starredFrames = {...prev.starredFrames}
-        ..starredStyles = {...prev.starredStyles}
+        ..starredFrames = _starredFrames
+        ..starredStyles = _starredStyles
         ..view.restorePaneFractions(prev.view.toJson())
         ..style = prev.style
         ..pine = prev.pine
         ..savedDrawings = prev.savedDrawings
         ..drawings = prev.savedDrawings[m.key] ?? [];
     });
+    _restoreCloudAlertDrawings(m);
     go(1);
+  }
+
+  void _restoreCloudAlertDrawings(Instrument market, {_Pane? target}) {
+    final pane = target ?? p;
+    final activeAlerts = [
+      for (final account in book.paper)
+        if (_accountMarket(account)?.key == market.key)
+          for (final action in account['priceActions'] as List? ?? const [])
+            if (action['kind'] == 'alert' && action['status'] == 'pending')
+              action,
+    ];
+    final activeIds = activeAlerts.map((action) => action['id']).toSet();
+    pane.replaceDrawings([
+      for (final drawing in pane.drawings)
+        if (drawing.original?['alert'] != true ||
+            activeIds.contains(drawing.original?['alertId']))
+          drawing,
+    ]);
+    for (final action in activeAlerts) {
+      final alertId = action['id'];
+      if (pane.drawings.any(
+        (drawing) => drawing.original?['alertId'] == alertId,
+      )) {
+        continue;
+      }
+      final price = (action['price'] as num).toDouble();
+      final startTime = DateTime.tryParse(action['createdAt'] as String? ?? '');
+      final start = startTime == null
+          ? DateTime.now().millisecondsSinceEpoch ~/ 1000
+          : startTime.millisecondsSinceEpoch ~/ 1000;
+      pane.replaceDrawings([
+        ...pane.drawings,
+        ChartDrawing(
+          'hline',
+          [ChartPoint(start, price)],
+          color: 0xffffc857,
+          style: 'dotted',
+          original: {
+            'alert': true,
+            'alertId': alertId,
+            if (action['cloudAlertId'] is String)
+              'cloudAlertId': action['cloudAlertId'],
+          },
+        ),
+      ]);
+    }
   }
 
   Future<void> search() async {
@@ -2878,7 +4160,6 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       },
       onPanEnd: (_) {
         if (distance.abs() < 36 || swaps.isEmpty) return;
-        final selected = active;
         change(() {
           for (final (firstIndex, secondIndex) in swaps) {
             final first = panes[firstIndex];
@@ -3054,7 +4335,6 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                   for (final d in item.drawings)
                                     if ((!replay ||
                                             item != p ||
-                                            item.showOtherDrawings ||
                                             d.sessionId ==
                                                 book.activeReplayId) &&
                                         drawingVisibleOnFrame(d, displayFrame))
@@ -3064,12 +4344,13 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                           grid: item.grid,
                           monochrome: item.monochrome,
                           view: item.view,
-                          positions: item.hideTrades
+                          positions: item.hideTrades || choosing
                               ? const []
                               : book.positions(item.m, item.frame, replay),
                           onPaneSizesChanged: save,
                           onPositionClose:
                               item.hideTrades ||
+                                  !replay && !book.canExecutePaper ||
                                   selectingCandle ||
                                   book.reviewing ||
                                   item.error != null
@@ -3099,6 +4380,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                 },
                           onBracketChanged:
                               selectingCandle ||
+                                  !replay && !book.canExecutePaper ||
                                   book.reviewing ||
                                   item.error != null
                               ? null
@@ -3143,12 +4425,15 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                   step,
                                   confirm,
                                   exitTool,
-                                  snap45: item.snap45,
-                                  onSnap45: (value) =>
-                                      change(() => item.snap45 = value),
+                                  snap45: _toolSnap(item),
+                                  onSnap45: (value) => change(() {
+                                    final draft = _toolDefaults.apply(ChartDrawing(item.drawingTool, const []));
+                                    _rememberStyle(draft.ownedBy(null, metadata: {...?draft.original, 'snap45': value}));
+                                  }),
                                 )
                               : null,
-                          snap45: item.snap45,
+                          drawingDefaults: item.drawing ? _toolDefaults : null,
+                          snap45: _toolSnap(item),
                           onEdit:
                               item.locked || selectingCandle || item.crosshair
                               ? null
@@ -3886,13 +5171,15 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           message('No candles in this window. Choose another date.');
           return;
         }
-        pane.historyGeneration++;
-        pane.bars = page.bars;
-        pane.historyBefore = page.nextBefore;
-        pane.historyExhausted = page.exhausted;
-        // Keep the selected historical window until another chart is opened.
+        if (_liveWorkspace == null) _prepareReplayPane();
+        p.historyGeneration++;
+        p.bars = page.bars;
+        p.historyBefore = page.nextBefore;
+        p.historyExhausted = page.exhausted;
         choosing = true;
-        _indicators(pane);
+        _indicators(p);
+        setState(() => p.view.goTo(stamp));
+        return;
       } catch (e) {
         if (mounted && pane == p)
           message('Could not load this history window.');
@@ -4044,6 +5331,19 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     p.crosshair = !p.crosshair;
   });
 
+  DrawingDefaults get _toolDefaults => DrawingDefaults(records[drawingDefaultsKey]);
+
+  bool _toolSnap(_Pane item) {
+    final saved = _toolDefaults.tools[item.drawingTool];
+    return saved is Map ? saved['snap45'] == true : item.snap45;
+  }
+
+  void _rememberStyle(ChartDrawing drawing) {
+    if (!_alertMarker(drawing.original ?? const {})) {
+      records[drawingDefaultsKey] = _toolDefaults.save(drawing);
+    }
+  }
+
   Future<void> commitDrawing(
     _Pane pane,
     ChartDrawing drawing, {
@@ -4076,8 +5376,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         ),
       );
       if (text == null || text.isEmpty || !mounted) return;
-      drawing = ChartDrawing(drawing.tool, drawing.points, text: text);
+      drawing = ChartDrawing(drawing.tool, drawing.points, text: text,
+          color: drawing.color, width: drawing.width, style: drawing.style, original: drawing.original);
     }
+    if (allowContext && !_alertMarker(drawing.original ?? const {})) drawing = _toolDefaults.apply(drawing);
     if (!mounted ||
         pane != p ||
         (!pane.drawing && !allowContext) ||
@@ -4161,6 +5463,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           original: result.original,
         );
       }
+      _rememberStyle(result);
       next[index] = result.ownedBy(
         drawing.sessionId,
         metadata: result.original,
@@ -4334,7 +5637,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       for (final step in (chart[key] as List? ?? const []).take(80)) {
         stack.add([
           for (final d in step as List)
-            ChartDrawing.fromJson(Map<String, dynamic>.from(d)),
+            if (d['backtestSessionId'] == session['id'])
+              ChartDrawing.fromJson(Map<String, dynamic>.from(d)),
         ]);
       }
     }
@@ -4514,7 +5818,6 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       _restoreAnnotations(savedSession: s, target: next);
       _restoreReplayExtras(s, target: next);
       _captureReplay();
-      previous.storeDrawings();
       if (replay) {
         cursor = null;
         book.finishReplay(archive: false);
@@ -4523,7 +5826,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         _forwardAfter = data is Map && data['forwardAfter'] is int
             ? data['forwardAfter']
             : null;
-        panes[active] = next;
+        _enterReplayPane(next);
         choosing = false;
         selectingReplayCandle = false;
         tab = 1;
@@ -4533,7 +5836,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
             ? data['speed']
             : 1;
         book.resumeReplay(s['id']);
-        _restoreReview(s, data is Map ? data['cursor'] : null, i + 1);
+        final reviewCursor = data is Map && data['portable'] == true
+            ? bars.indexWhere((bar) => bar.time == data['reviewTime']) + 1
+            : data is Map ? data['cursor'] : null;
+        _restoreReview(s, reviewCursor, i + 1);
         _indicators(p);
       });
       message('Backtest restored and paused');
@@ -4556,6 +5862,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       MaterialPageRoute<void>(
         builder: (_) => PaperDashboard(
           book: book,
+          paperPanel: _paperPanel(),
           onOpenChart: (a) {
             final market = _accountMarket(a);
             if (market != null) {
@@ -4582,6 +5889,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   }
 
   void order() {
+    if (!replay && !book.canExecutePaper) {
+      message('Paper trading is read only. Check Paper trading controls.');
+      return;
+    }
     if (book.reviewing) {
       _seekBacktest();
       return;
@@ -4664,8 +5975,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         return;
       }
       setState(() {
-        active = i;
-        panes[i] = _Pane(pane.m)
+        _enterReplayPane(_Pane(pane.m)
           ..frame = frame
           ..offline = true
           ..csvId = csvId
@@ -4681,11 +5991,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           ..disabledQt = {...pane.disabledQt}
           ..comparisons = {...pane.comparisons}
           ..hidden = {if (pane.hidden.contains('pro-qt-kz')) 'pro-qt-kz'}
-          ..drawings = pane.drawings
-          ..savedDrawings = pane.savedDrawings
           ..timezone = pane.timezone
           ..scaleMode = pane.scaleMode
-          ..style = pane.style;
+          ..style = pane.style);
         _backtestSettings = null;
         choosing = true;
         _indicators(p);
@@ -4707,6 +6015,16 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     );
     if (!mounted || !choosing || pane != p || result == null) return;
     _backtestSettings = result;
+  }
+
+  void _prepareReplayPane() {
+    final next = _Pane(p.m);
+    _restorePanePreferences(next, jsonDecode(jsonEncode(p.settingsJson())));
+    next.source = p.source;
+    next.bars = List.of(p.bars);
+    next.view.restoreViewport(p.view.viewportJson());
+    next.comparisonBars.addAll(p.comparisonBars);
+    _enterReplayPane(next);
   }
 
   void selectReplay() {
@@ -4731,6 +6049,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
     setState(() {
       _backtestSettings = null;
+      _prepareReplayPane();
+      _indicators(p);
       choosing = true;
       p.drawing = false;
       p.selectedDrawing = null;
@@ -4765,6 +6085,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       return;
     }
     setState(() {
+      if (_liveWorkspace == null) _prepareReplayPane();
       _resetSessionClock(p);
       if (!p.offline) {
         p.bars = freezeReplayBars(
@@ -5440,34 +6761,13 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     play?.cancel();
     _captureReplay();
     change(() {
-      _resetSessionClock(p);
       p.replayViewGeneration++;
-      p.replayViewLoading = false;
-      p.replayComparisons.clear();
-      p.replayFrame = null;
-      p.replayViewBars = [];
-      p.replayViewUntil = null;
-      p.replayViewError = null;
-      p.drawing = false;
-      p.selectedDrawing = null;
       choosing = false;
       selectingReplayCandle = false;
-      if (p.offline || replay) {
-        p.offline = false;
-        p.csvId = null;
-        p.revision++;
-        p.bars = [];
-        p.plots = {};
-        p.panelPlots = {};
-        p.study = null;
-      }
+      _restoreLivePanes();
       if (replay) {
-        p.drawings = p.drawings.where((d) => d.sessionId == null).toList();
-        p.undo.clear();
-        p.redo.clear();
         cursor = null;
         book.finishReplay(archive: false);
-        if (p.bars.isNotEmpty) _indicators(p);
       }
     });
     _refresh();
@@ -5615,7 +6915,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           height: 32,
           child: Text('TIMEFRAMES'),
         ),
-        for (final frame in p.starredFrames)
+        for (final frame in p.starredFrames.where(timeframesFor(p.m).contains))
           PopupMenuItem(
             value: 'frame:$frame',
             child: Row(
@@ -5695,6 +6995,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     if (choice == null || !mounted) return;
     change(() {
       layout = choice;
+      _hasLocalView = true;
+      while (panes.length < count) {
+        panes.add(_Pane(overview[panes.length % overview.length]));
+      }
       active = min(active, count - 1);
     });
     _refresh();
@@ -6075,7 +7379,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       return out;
     }
 
-    return _Pane(m)
+    return _Pane(
+        m,
+        syncId: v['syncId'] is String ? v['syncId'] as String : null,
+      )
       ..frame = v['frame']
       ..style = v['style'] ?? 'Candles'
       ..grid = v['grid'] == true
@@ -6083,6 +7390,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       ..hidden = (v['hidden'] as List? ?? []).cast<String>().toSet()
       ..locked = v['locked'] == true
       ..hideDrawings = v['hideDrawings'] == true
+      ..drawingTool = v['drawingTool'] is String
+          ? v['drawingTool'] as String
+          : 'trendline'
       ..hideTrades = v['hideTrades'] == true
       ..starredStyles = (v['starredStyles'] as List? ?? const [])
           .whereType<String>()
@@ -6093,6 +7403,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           .where(timeframesFor(m).contains)
           .toSet()
       ..view.restorePaneFractions(v['paneSizes'])
+      ..view.restoreViewport(v['viewport'])
       ..pineBars = readPineBarLimit(v['pineBars'])
       ..snap45 = v['snap45'] == true
       ..crosshair = v['crosshair'] == true
@@ -6115,6 +7426,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       ..comparisons = (Map<String, bool>.from(v['comparisonSymbols'] ?? {})
         ..removeWhere((k, _) => !catalog.containsKey(k)))
       ..source = v['source'] ?? defaultPine
+      ..pine = v['pineEnabled'] == true
       ..drawings = decode(m.key, v['drawings'])
       ..savedDrawings = {
         for (final e in (v['savedDrawings'] as Map? ?? {}).entries)
@@ -6415,6 +7727,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         records.addAll(merged);
         if (confirmed == restore) {
           panes.setRange(0, incoming.length, incoming);
+          _bindStars(restore: true);
           active = nextActive;
           layout = nextLayout;
           if (book.paper.isEmpty) book.paper.addAll(paper);
