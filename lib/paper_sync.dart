@@ -88,18 +88,7 @@ class PaperSync {
       _clock.elapsedMilliseconds < _until;
   bool get writable => _ready && _leased;
   RowData get _credentials => {'device': device, 'fence': _fence};
-  String get summary {
-    final live = accounts.where((row) => row['active'] == true);
-    final trades = live.fold<int>(
-      0,
-      (count, row) => count + (row['trades'] as int),
-    );
-    final version = live.fold<int>(
-      0,
-      (count, row) => max(count, row['revision'] as int),
-    );
-    return '$status\n${live.length} accounts · $trades trades · max revision $version';
-  }
+  String get summary => status;
 
   Future<RowData> _request(
     String method,
@@ -348,11 +337,7 @@ class PaperSync {
           apply();
         }
       }
-      status = writable
-          ? 'Executing on this device'
-          : owner == null
-          ? 'Read only · no controller'
-          : 'Read only · ${owner!['device']}';
+      status = writable ? 'Trading on this device' : 'Read only';
       if (_current) changed();
     } on TvxCloudException catch (error) {
       if (!_current) return;

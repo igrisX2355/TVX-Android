@@ -63,7 +63,7 @@ String _accountLabel(RowData row) {
   final pair = source?['pair'];
   final sourceLabel = source?['label'];
   final provider = providerLabel('${row['dataProvider'] ?? ''}');
-  return '${sourceLabel ?? provider} / ${row['timeframe']}'
+  return '${marketLabel(sourceLabel ?? provider)} / ${row['timeframe']}'
       '${pair != null && pair != row['symbol'] ? ' / $pair' : ''}';
 }
 

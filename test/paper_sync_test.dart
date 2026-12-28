@@ -188,10 +188,23 @@ void main() {
         quantity: 1,
         attachBrackets: false,
       );
+      for (final side in ['long', 'short']) {
+        writer.book.place(
+          market,
+          '1m',
+          firstBar,
+          replay: false,
+          side: side,
+          quantity: 2,
+          attachBrackets: false,
+        );
+      }
       await writer.sync();
       await notice.timeout(const Duration(seconds: 4));
       await mirror.sync();
       expect(mirror.writable, isFalse);
+      expect(mirror.summary, 'Read only');
+      expect(mirror.book.paper.single['openPositions'], hasLength(3));
       expect(mirror.book.paper.single, portablePaper(writer.book.paper.single));
       first.loseReply = true;
       writer.book.close(
@@ -199,7 +212,7 @@ void main() {
         '1m',
         firstBar,
         replay: false,
-        positionId: writer.book.paper.single['openPositions'].single['id'],
+        positionId: writer.book.paper.single['openPositions'].first['id'],
         quantity: 1,
       );
       await writer.sync();
@@ -209,6 +222,7 @@ void main() {
       expect(writer.state['pending'], isNull);
       await mirror.sync();
       expect(mirror.book.paper.single['trades'], hasLength(1));
+      expect(mirror.book.paper.single['openPositions'], hasLength(2));
       final transfer = events.stream.firstWhere((event) => event == 'control');
       await mirror.sync(takeControl: true);
       await transfer.timeout(const Duration(seconds: 4));

@@ -794,6 +794,21 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   final _starredFrames = <String>{};
   final _starredStyles = <String>{};
   final workspaceStatus = ValueNotifier<String>('');
+  Timer? _successExpiry;
+
+  void _workspaceMessage(String text) {
+    _successExpiry?.cancel();
+    workspaceStatus.value = text;
+  }
+
+  void _workspaceSynced() {
+    const success = '✓ Synced successfully';
+    _workspaceMessage(success);
+    _successExpiry = Timer(const Duration(seconds: 10), () {
+      if (mounted && workspaceStatus.value == success)
+        workspaceStatus.value = '';
+    });
+  }
 
   void _bindStars({bool restore = false}) {
     if (restore) {
@@ -847,7 +862,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     cloudClient.resetGeneration = snapshot?['resetGeneration'] as int? ?? 0;
     _resetWrite = null;
     _resetNeedsSave = false;
-    workspaceStatus.value = '';
+    _workspaceMessage('');
     _updateCloudConnection();
     _lastCloudWorkspaceFingerprint = null;
     _workspaceSyncQueue.activate(id);
@@ -1422,6 +1437,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     cloudClient.close();
     refresh?.cancel();
     _cloudWorkspaceSyncTimer.dispose();
+    _successExpiry?.cancel();
     workspaceStatus.dispose();
     _economicCalendarTimer?.cancel();
     _dukaTimer?.cancel();
@@ -2030,12 +2046,15 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         return;
       }
       final local = jsonDecode(fingerprint) as RowData;
-      workspaceStatus.value = 'Downloading workspace…';
-      if (wasDirty || manual) await _persistLocalWorkspace(requireDurable: true);
+      if (manual) _workspaceMessage('Downloading workspace…');
+      if (wasDirty || manual)
+        await _persistLocalWorkspace(requireDurable: true);
       if (!current()) return;
       final base = _cloudWorkspaceBase;
       for (var attempt = 0; attempt < 3; attempt++) {
-        final response = await cloudClient.workspace(cached: attempt == 0 ? base : null);
+        final response = await cloudClient.workspace(
+          cached: attempt == 0 ? base : null,
+        );
         if (!current() || (!manual && !autoSyncEnabled)) return;
         final revision = response['revision'];
         final raw = response['payload'];
@@ -2052,7 +2071,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         if (response['unchanged'] == true && !wasDirty &&
             !_workspaceSyncQueue.hasNewEdits(ticket) && !manual &&
             fingerprint == _lastCloudWorkspaceFingerprint) {
-          workspaceStatus.value = _syncSummary(revision, raw, local);
+          _workspaceSynced();
           return;
         }
         final issues = _WorkspaceIssues();
@@ -2094,35 +2113,47 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           merged['watch'] = merged['watchlists'][merged['listName']] ?? [];
         }
         var acknowledged = Map<String, dynamic>.from(raw);
-        var appliedRevision = revision;
         final outgoing = Map<String, dynamic>.from(merged);
         issues.preserve(outgoing, remote);
         localIssues.preserve(outgoing, remote);
-        final repair = issues.repairCharts && !issues.sections.contains('charts') &&
-            !issues.sections.contains('savedLayouts') && localIssues.sections.isEmpty;
+        final repair =
+            issues.repairCharts &&
+            !issues.sections.contains('charts') &&
+            !issues.sections.contains('savedLayouts') &&
+            localIssues.sections.isEmpty;
         if (issues.repairCharts && !repair) {
           issues.reject('charts', 'Chart recovery pending');
         }
-        if (revision == 0 || repair || ((wasDirty || preserveActive) && !cloudSettingsEqual(outgoing, remote))) {
+        if (revision == 0 ||
+            repair ||
+            ((wasDirty || preserveActive) &&
+                !cloudSettingsEqual(outgoing, remote))) {
           try {
             issues.preserve(outgoing, raw);
             localIssues.preserve(outgoing, raw);
-            final saved = await cloudClient.saveWorkspace(revision: revision, payload: {
-              'version': 1,
-              if (repair && !wasDirty) ...{
-                ...raw,
-                'charts': outgoing['charts'],
-                'savedLayouts': outgoing['savedLayouts'],
-                'activePane': outgoing['activePane'] ?? 0,
-                if (outgoing.containsKey('globalFavorites')) 'globalFavorites': outgoing['globalFavorites'],
-              } else ...outgoing,
-            });
+            final saved = await cloudClient.saveWorkspace(
+              revision: revision,
+              payload: {
+                'version': 1,
+                if (repair && !wasDirty) ...{
+                  ...raw,
+                  'charts': outgoing['charts'],
+                  'savedLayouts': outgoing['savedLayouts'],
+                  'activePane': outgoing['activePane'] ?? 0,
+                  if (outgoing.containsKey('globalFavorites'))
+                    'globalFavorites': outgoing['globalFavorites'],
+                } else
+                  ...outgoing,
+              },
+            );
             if (!current()) return;
-            if ((saved['resetGeneration'] ?? 0) != cloudClient.resetGeneration) {
+            if ((saved['resetGeneration'] ?? 0) !=
+                cloudClient.resetGeneration) {
               throw TvxCloudException(412);
             }
             acknowledged = Map<String, dynamic>.from(saved['payload'] as Map);
-            appliedRevision = saved['revision'] as int;
+            if (saved['revision'] is! int)
+              throw const FormatException('Invalid revision');
           } on TvxCloudException catch (error) {
             if (!current()) return;
             if (![409, 412].contains(error.statusCode) || attempt == 2) rethrow;
@@ -2130,7 +2161,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           }
         }
         if (!current()) return;
-        workspaceStatus.value = 'Applying workspace…';
+        if (manual) _workspaceMessage('Applying workspace…');
         final changed = _workspaceSyncQueue.hasNewEdits(ticket);
         final latest = changed ? _captureCloudSettings(localIssues) : local;
         final next = changed ? _mergeWorkspace(latest, merged, local, onBacktestConflict: conflict) : merged;
@@ -2156,30 +2187,32 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         _lastCloudWorkspaceFingerprint = null;
         if (settled && _workspaceSyncQueue.acknowledge(ticket)) {
           _lastCloudWorkspaceFingerprint = jsonEncode(applied);
-          workspaceStatus.value = _syncSummary(appliedRevision, acknowledged, applied);
+          _workspaceSynced();
         } else {
-          final status = problems.isEmpty ? 'New edits pending sync' :
-              'Partially synced — ${problems.join('; ')}. Retry sync.';
-          workspaceStatus.value = '$status\n${workspaceCounts(acknowledged, applied)}';
+          final status = problems.isEmpty
+              ? 'New edits pending sync'
+              : 'Partially synced — ${problems.join('; ')}. Retry sync.';
+          _workspaceMessage(status);
         }
         return;
       }
     } catch (error) {
-      if (!current() && error is TvxCloudException && error.statusCode == 412) return;
+      if (!current() && error is TvxCloudException && error.statusCode == 412)
+        return;
       if (current()) {
         _lastCloudWorkspaceFingerprint = null;
         if (wasDirty) _workspaceSyncQueue.markDirty(accountId);
-        final reason = error is TvxCloudException ? 'HTTP ${error.statusCode}' :
-            error is FormatException ? 'invalid workspace data' : 'could not download or save changes';
-        workspaceStatus.value = 'Sync failed — $reason. Retry sync.';
+        final reason = error is TvxCloudException
+            ? 'HTTP ${error.statusCode}'
+            : error is FormatException
+            ? 'invalid workspace data'
+            : 'could not download or save changes';
+        _workspaceMessage('Sync failed — $reason. Retry sync.');
       }
       debugPrint('TVX cloud settings sync failed (${error.runtimeType})');
       if (manual) rethrow;
     }
   }
-
-  String _syncSummary(int revision, Map cloud, Map local) =>
-      'Synced successfully — revision $revision\n${workspaceCounts(cloud, local)}';
 
   bool _ensureCloudAlertDrawing(Instrument market, RowData action) {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -2540,7 +2573,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     if (!_resetNeedsSave) return;
     final pending = _resetWrite;
     if (pending != null) return pending;
-    workspaceStatus.value = 'Saving account reset…';
+    _workspaceMessage('Saving account reset…');
     final write = _persistLocalWorkspace(requireDurable: true);
     _resetWrite = write;
     bool current() => mounted && identical(_resetWrite, write);
@@ -2548,11 +2581,14 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       await write;
       if (current()) {
         _resetNeedsSave = false;
-        workspaceStatus.value = 'Account data reset. Login and Telegram link kept.';
+        _workspaceMessage('Account data reset. Login and Telegram link kept.');
         _refresh();
       }
     } catch (_) {
-      if (current()) workspaceStatus.value = 'Cloud reset complete. Local save failed. Retry sync.';
+      if (current())
+        _workspaceMessage(
+          'Cloud reset complete. Local save failed. Retry sync.',
+        );
       rethrow;
     } finally {
       if (current()) _resetWrite = null;
@@ -3174,12 +3210,12 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         _indicators(pane);
       }
       if (recovered) setState(() {});
-    } catch (e) {
+    } catch (_) {
       _pauseDuka(market.key, const Duration(minutes: 1));
       if (!_live) return;
       for (final pane in group) {
         if (panes.contains(pane) && pane.tickCursor == cursors[pane]) {
-          pane.error = 'TVX ticks paused. $e';
+          pane.error = 'TVX ticks paused. Showing the last chart price.';
         }
       }
       setState(() {});
@@ -3730,7 +3766,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         : null;
     if (!pane.pine || pane.hidden.contains('pine') || b.isEmpty) return;
     final source = pane.source,
-        symbol = pane.m.symbol,
+        symbol = pane.m.indicatorSymbol,
         frame = displayFrame,
         decimals = pane.m.decimals;
     pane.pineWork.schedule(() async {
@@ -3738,7 +3774,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           mounted &&
           panes.contains(pane) &&
           pane.source == source &&
-          pane.m.symbol == symbol &&
+          pane.m.indicatorSymbol == symbol &&
           _chartFrame(pane) == frame &&
           pane.pine &&
           !pane.hidden.contains('pine');
@@ -4193,6 +4229,21 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
 
   Widget _paneContent(int i) {
     final item = panes[i];
+    final positions = book.positions(item.m, item.frame, replay);
+    final quote = _tradeQuote(item);
+    final editable =
+        !item.hideTrades &&
+        !selectingCandle &&
+        !book.reviewing &&
+        (replay || !item.offline && book.canExecutePaper);
+    Candle? markQuote() {
+      final current = quote();
+      if (current != null && !replay) {
+        book.mark(item.m, item.frame, current, replay: false);
+      }
+      return current;
+    }
+
     final sourceBars = _chartBars(item);
     final bars = item.style == 'Heikin Ashi'
         ? heikinAshiBars(sourceBars)
@@ -4248,7 +4299,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                 ),
                               ),
                               Text(
-                                item.replayViewError ?? item.error!,
+                                marketLabel(
+                                  item.replayViewError ?? item.error!,
+                                ),
                                 textAlign: TextAlign.center,
                                 maxLines: 4,
                                 overflow: TextOverflow.ellipsis,
@@ -4346,18 +4399,13 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                           view: item.view,
                           positions: item.hideTrades || choosing
                               ? const []
-                              : book.positions(item.m, item.frame, replay),
+                              : positions,
                           onPaneSizesChanged: save,
-                          onPositionClose:
-                              item.hideTrades ||
-                                  !replay && !book.canExecutePaper ||
-                                  selectingCandle ||
-                                  book.reviewing ||
-                                  item.error != null
+                          onPositionClose: !editable
                               ? null
                               : (id) {
-                                  final current = visible(item);
-                                  if (current.isEmpty) return;
+                                  final current = markQuote();
+                                  if (current == null) return;
                                   final position = book
                                       .positions(item.m, item.frame, replay)
                                       .where((entry) => entry['id'] == id)
@@ -4367,7 +4415,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                     book.close(
                                       item.m,
                                       item.frame,
-                                      current.last,
+                                      current,
                                       replay: replay,
                                       positionId: id,
                                       quantity: (position['quantity'] as num)
@@ -4375,21 +4423,19 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                     );
                                     setState(() {});
                                   } catch (e) {
-                                    message('$e');
+                                    message(tradeError(e));
                                   }
                                 },
-                          onBracketChanged:
-                              selectingCandle ||
-                                  !replay && !book.canExecutePaper ||
-                                  book.reviewing ||
-                                  item.error != null
+                          onBracketChanged: !editable
                               ? null
                               : (id, field, price) {
                                   try {
+                                    final current = markQuote();
+                                    if (current == null) return;
                                     book.amend(
                                       item.m,
                                       item.frame,
-                                      visible(item).last,
+                                      current,
                                       replay: replay,
                                       positionId: id,
                                       stop: field == 'stopLossPrice'
@@ -4401,7 +4447,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                                     );
                                     setState(() {});
                                   } catch (e) {
-                                    message('$e');
+                                    message(tradeError(e));
                                   }
                                 },
                           onPriceActions: selectingCandle
@@ -4518,6 +4564,28 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                       ),
                       if (!guided && !selectingCandle) _legend(item, bars),
                       if (selected != null) _drawingOverlay(item, selected),
+                      if (!selectingCandle &&
+                          !_capturing &&
+                          (positions.isNotEmpty || item.hideTrades))
+                        Positioned(
+                          left: 0,
+                          bottom: item.error == null ? 28 : 60,
+                          child: IconButton(
+                            tooltip: item.hideTrades
+                                ? 'Show trades on chart'
+                                : 'Hide trades on chart',
+                            iconSize: 18,
+                            color: const Color(0x59000000),
+                            icon: Icon(
+                              item.hideTrades
+                                  ? Icons.visibility_off_outlined
+                                  : Icons.visibility_outlined,
+                            ),
+                            onPressed: () => change(
+                              () => item.hideTrades = !item.hideTrades,
+                            ),
+                          ),
+                        ),
                       if (item.error != null)
                         Align(
                           alignment: Alignment.bottomLeft,
@@ -5888,6 +5956,39 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     );
   }
 
+  Candle? Function() _tradeQuote(_Pane pane) {
+    final frame = pane.frame, market = pane.m, session = book.activeReplayId;
+    final generation = cloudClient.sessionGeneration;
+    final reset = cloudClient.resetGeneration;
+    final isReplay = replay;
+    final account = isReplay ? null : book.paperAccountId(market, frame);
+    return () {
+      if (!mounted ||
+          paused ||
+          selectingCandle ||
+          pane != p ||
+          frame != pane.frame ||
+          market != pane.m ||
+          session != book.activeReplayId ||
+          generation != cloudClient.sessionGeneration ||
+          reset != cloudClient.resetGeneration ||
+          isReplay != replay ||
+          book.reviewing ||
+          isReplay && pane.error != null ||
+          !isReplay &&
+              (pane.offline ||
+                  !book.canExecutePaper ||
+                  account != book.paperAccountId(market, frame)))
+        return null;
+      final displayed = visible(pane).lastOrNull;
+      if (displayed == null ||
+          !displayed.close.isFinite ||
+          displayed.close <= 0)
+        return null;
+      return isReplay ? displayed : book.paperQuote(market, frame, displayed);
+    };
+  }
+
   void order() {
     if (!replay && !book.canExecutePaper) {
       message('Paper trading is read only. Check Paper trading controls.');
@@ -5897,21 +5998,14 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       _seekBacktest();
       return;
     }
-    if (choosing ||
-        p.bars.isEmpty ||
-        p.error != null ||
-        (p.offline && !replay)) {
+    final current = _tradeQuote(p);
+    final initial = current();
+    if (initial == null) {
       message('Load a chart and select a bar first.');
       return;
     }
     play?.cancel();
-    final pane = p,
-        frame = p.frame,
-        market = p.m,
-        session = book.activeReplayId;
-    final refreshBid =
-        !replay && market.provider == 'Dukascopy' && _dukaTimer != null;
-    if (refreshBid) {
+    if (!replay && p.m.provider == 'Dukascopy' && _dukaTimer != null) {
       _pollDuka();
     }
     book
@@ -5919,25 +6013,11 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           context,
           p.m,
           p.frame,
-          visible(p).last,
+          initial,
           replay: replay,
           updates: _priceUpdates,
           onDashboard: replay ? dashboard : paperDashboard,
-          current: () =>
-              mounted &&
-                  !paused &&
-                  pane == p &&
-                  (!refreshBid ||
-                      (pane.tickCursor != null &&
-                          !_polling.contains(market.key) &&
-                          _dukaRetry[market.key]?.isAfter(DateTime.now()) !=
-                              true)) &&
-                  p.error == null &&
-                  frame == p.frame &&
-                  market == p.m &&
-                  session == book.activeReplayId
-              ? visible(p).lastOrNull
-              : null,
+          current: current,
         )
         .then((_) {
           if (mounted) setState(() {});
@@ -7112,7 +7192,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
       context,
       p.source,
       visible(p),
-      symbol: p.m.symbol,
+      symbol: p.m.indicatorSymbol,
       timeframe: p.frame,
       decimals: p.m.decimals,
       barLimit: p.pineBars,

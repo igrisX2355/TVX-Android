@@ -58,6 +58,9 @@ String serializeManualSessionCsv(RowData s, {bool includeNotes = false}) {
       '${columns.map((c) {
         final k = c.replaceAllMapped(RegExp('_(.)'), (m) => m[1]!.toUpperCase());
         final v = r[k];
+        if (v is String && const {'dataProvider', 'sourceProvider', 'sourceExchange'}.contains(k)) {
+          return field(marketLabel(v));
+        }
         return field(v is num && (k.endsWith('Time') || k == 'replayCutoff') ? _utc(v) : v);
       }).join(',')}\r\n',
     );
@@ -122,6 +125,12 @@ String _utc(num seconds) => DateTime.fromMillisecondsSinceEpoch(
 String _id() =>
     '${DateTime.now().microsecondsSinceEpoch}-${math.Random.secure().nextInt(1 << 30)}';
 String providerId(Instrument m) => m.provider.toLowerCase().replaceAll(' ', '');
+String tradeError(Object error) => switch (error) {
+  StateError(:final message) => message,
+  ArgumentError(:final message) => '$message',
+  FormatException() => 'Enter a valid number.',
+  _ => 'Could not update this trade. Check the position and try again.',
+};
 int barEnd(Candle b, String f) => timeframeEnd(b.time, f);
 
 RowData _range(Candle b) => {'time': b.time, 'high': b.high, 'low': b.low};
@@ -1371,6 +1380,17 @@ class TradingBook extends ChangeNotifier {
     if (remaining <= 0) s['openPositions'].remove(p);
   }
 
+  String? paperAccountId(Instrument market, String frame) =>
+      _find(market, frame, false)?['id'];
+
+  Candle paperQuote(Instrument market, String frame, Candle displayed) {
+    final saved = _find(market, frame, false)?['replayBar'];
+    if (saved is Map<String, dynamic> && saved['time'] > displayed.time) {
+      return _readBar(saved);
+    }
+    return displayed;
+  }
+
   RowData _check(Instrument m, String f, Candle b, bool replay) {
     if (!replay) requirePaperAccess();
     if (replay && reviewing) {
@@ -1385,7 +1405,7 @@ class TradingBook extends ChangeNotifier {
         s['replayBar']['low'] != b.low ||
         s['replayBar']['open'] != b.open ||
         s['replayBar']['volume'] != b.volume) {
-      throw StateError('Chart price changed. Reopen the order.');
+      throw StateError('Chart session changed. Reopen the order.');
     }
     return s;
   }
@@ -1472,53 +1492,19 @@ class TradingBook extends ChangeNotifier {
     double? target,
     String? note,
   }) {
-    final positions = s['openPositions'] as List;
-    for (final p in positions.toList()) {
-      if (quantity <= 0) break;
-      if (p['side'] == side) continue;
-      final qty = math.min<double>(quantity, (p['quantity'] as num).toDouble());
-      _exit(s, p, b, qty, b.close, 'manual');
-      quantity = _round(quantity - qty);
-    }
-    if (quantity > 0) {
-      final last = positions
-          .where(
-            (p) =>
-                p['side'] == side &&
-                DateTime.parse(p['openedAt']).millisecondsSinceEpoch ~/ 1000 ==
-                    b.time,
-          )
-          .firstOrNull;
-      if (last != null) {
-        final total = _round(last['quantity'] + quantity);
-        final average =
-            (last['entryPrice'] * last['quantity'] + b.close * quantity) /
-            total;
-        last.addAll({
-          'quantity': total,
-          'entryPrice': _round(average) > 0 ? _round(average) : average,
-          'updatedAt': _utc(b.time),
-          'entryBar': _range(b),
-          if (attachBrackets) 'bracketBar': _range(b),
-          if (stop != null) 'stopLossPrice': stop,
-          if (target != null) 'takeProfitPrice': target,
-        });
-      } else {
-        positions.add(<String, dynamic>{
-          'id': _id(),
-          'side': side,
-          'quantity': quantity,
-          'entryPrice': b.close,
-          'openedAt': _utc(b.time),
-          'updatedAt': _utc(b.time),
-          'entryBar': _range(b),
-          if (attachBrackets) 'bracketBar': _range(b),
-          if (stop != null) 'stopLossPrice': stop,
-          if (target != null) 'takeProfitPrice': target,
-          if (note != null) 'note': note,
-        });
-      }
-    }
+    s['openPositions'].add(<String, dynamic>{
+      'id': _id(),
+      'side': side,
+      'quantity': quantity,
+      'entryPrice': b.close,
+      'openedAt': _utc(b.time),
+      'updatedAt': _utc(b.time),
+      'entryBar': _range(b),
+      if (attachBrackets) 'bracketBar': _range(b),
+      if (stop != null) 'stopLossPrice': stop,
+      if (target != null) 'takeProfitPrice': target,
+      if (note != null) 'note': note,
+    });
   }
 
   void amend(
@@ -1533,6 +1519,7 @@ class TradingBook extends ChangeNotifier {
     final s = _check(m, f, b, replay);
     final p = (s['openPositions'] as List).firstWhere(
       (p) => p['id'] == positionId,
+      orElse: () => throw StateError('This position is already closed.'),
     );
     _validate(
       p['side'],
@@ -1561,6 +1548,7 @@ class TradingBook extends ChangeNotifier {
     final s = _check(m, f, b, replay);
     final p = (s['openPositions'] as List).firstWhere(
       (p) => p['id'] == positionId,
+      orElse: () => throw StateError('This position is already closed.'),
     );
     if (quantity != p['quantity']) quantity = _round(quantity);
     if (!quantity.isFinite || quantity <= 0 || quantity > p['quantity']) {
@@ -2131,6 +2119,7 @@ class _TicketState extends State<_Ticket> {
     for (var i = 0; i < 3; i++) TextEditingController(),
   ];
   final distances = <int, double>{};
+  bool submitting = false;
   bool attach = true;
   String? error;
   String price(num? value) => value == null
@@ -2184,16 +2173,21 @@ class _TicketState extends State<_Ticket> {
     }
 
     void execute(String side, {RowData? position, double? closeSize}) {
+      if (submitting) return;
+      submitting = true;
       try {
         final latest = widget.current();
-        if (latest == null ||
-            !latest.close.isFinite ||
-            latest.close <= 0 ||
-            replay && (shown == null || !_sameBar(latest, shown))) {
-          throw StateError('Chart price changed. Check the updated quote.');
+        if (latest == null || !latest.close.isFinite || latest.close <= 0) {
+          throw StateError('No valid chart quote. Reopen the order.');
+        }
+        if (replay && (shown == null || !_sameBar(latest, shown))) {
+          throw StateError('Replay bar changed. Return to the selected bar.');
         }
         final stop = level(1, side, latest), target = level(2, side, latest);
-        if (!replay) book.mark(m, f, latest, replay: false);
+        if (!replay) {
+          book.requirePaperAccess();
+          book.mark(m, f, latest, replay: false);
+        }
         if (position == null) {
           book.place(
             m,
@@ -2232,7 +2226,8 @@ class _TicketState extends State<_Ticket> {
         }
         Navigator.pop(context);
       } catch (e) {
-        setState(() => error = e.toString());
+        submitting = false;
+        setState(() => error = tradeError(e));
       }
     }
 
@@ -2348,6 +2343,20 @@ class _TicketState extends State<_Ticket> {
               ),
             ),
           ],
+        ),
+      );
+    }
+
+    Widget positionSummary(RowData position) {
+      final amount = roundedPnl(_pnl(position, b.close, position['quantity']));
+      return Text(
+        "${position['side']}  ${price(position['quantity'])} @ ${price(position['entryPrice'])}   P&L ${amount.toStringAsFixed(2)}",
+        style: caption.copyWith(
+          color: switch (amount) {
+            > 0 => gain,
+            < 0 => loss,
+            _ => caption.color,
+          },
         ),
       );
     }
@@ -2489,10 +2498,7 @@ class _TicketState extends State<_Ticket> {
                       ),
                     ],
                     for (final pos in positions) ...[
-                      Text(
-                        "${pos['side']}  ${price(pos['quantity'])} @ ${price(pos['entryPrice'])}   P&L ${_pnl(pos, b.close, pos['quantity']).toStringAsFixed(2)}",
-                        style: caption,
-                      ),
+                      positionSummary(pos),
                       Text(
                         "SL ${quote(pos['stopLossPrice'])}   TP ${quote(pos['takeProfitPrice'])}",
                         style: caption,

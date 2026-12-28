@@ -8,6 +8,12 @@ const first = Candle(60, 100, 110, 90, 100, 7);
 const second = Candle(120, 100, 106, 95, 105, 8);
 
 void main() {
+  test('TVX presentation keeps internal keys and other providers intact', () {
+    expect(gold.key, 'Dukascopy:XAUUSD');
+    expect(gold.indicatorSymbol, 'TVX:XAUUSD');
+    expect(marketLabel('Dukascopy:xagusd'), 'TVX:XAGUSD');
+    expect(marketLabel('Binance:BTCUSDT'), 'Binance:BTCUSDT');
+  });
   late TradingBook book;
   late Candle? latest;
   late ValueNotifier<int> updates;
@@ -19,6 +25,52 @@ void main() {
   });
 
   Finder field(String label) => find.widgetWithText(TextField, label);
+
+  for (final replay in [false, true]) {
+    test(
+      'same-bar fills keep separate IDs, sides and notes (replay: $replay)',
+      () {
+        if (replay) book.startReplay(gold, '1m', first);
+        for (final (index, side) in ['long', 'long', 'short'].indexed) {
+          book.place(
+            gold,
+            '1m',
+            first,
+            replay: replay,
+            side: side,
+            quantity: 2,
+            note: 'fill $index',
+            attachBrackets: false,
+          );
+        }
+        final positions = book.positions(gold, '1m', replay);
+        expect(positions.map((row) => row['id']).toSet(), hasLength(3));
+        expect(positions.map((row) => row['note']), [
+          'fill 0',
+          'fill 1',
+          'fill 2',
+        ]);
+        book.close(
+          gold,
+          '1m',
+          first,
+          replay: replay,
+          positionId: positions[1]['id'],
+          quantity: 1,
+        );
+        expect(
+          book.positions(gold, '1m', replay).map((row) => row['quantity']),
+          [2, 1, 2],
+        );
+        final account = (replay ? book.sessions : book.paper).single;
+        expect(account['trades'].single['positionId'], positions[1]['id']);
+        expect(
+          serializeManualSessionCsv(account).toLowerCase(),
+          isNot(contains('dukascopy')),
+        );
+      },
+    );
+  }
 
   Future<void> open(
     WidgetTester t, {
@@ -57,6 +109,41 @@ void main() {
     expect(position['stopLossPrice'], 97);
     expect(position['takeProfitPrice'], 103);
   });
+
+  test(
+    'pending fills do not net and an older pane cannot rewind the ledger',
+    () {
+      book.place(
+        gold,
+        '1m',
+        first,
+        replay: false,
+        side: 'short',
+        quantity: 1,
+        attachBrackets: false,
+      );
+      for (final quantity in [1.0, 2.0]) {
+        book.schedule(
+          gold,
+          '1m',
+          first,
+          replay: false,
+          kind: 'stop',
+          side: 'long',
+          price: 103,
+          quantity: quantity,
+        );
+      }
+      book.mark(gold, '1m', second, replay: false);
+      expect(book.paperQuote(gold, '1m', first).close, second.close);
+      expect(book.positions(gold, '1m', false).map((row) => row['side']), [
+        'short',
+        'long',
+        'long',
+      ]);
+      expect(book.paper.single['trades'], isEmpty);
+    },
+  );
 
   test('pending alerts can move and cancel with the linked chart level', () {
     final id = book.schedule(
@@ -158,7 +245,7 @@ void main() {
     await t.tap(find.text('Sell'));
     await t.pumpAndSettle();
     expect(book.paper, isEmpty);
-    expect(find.textContaining('Chart price changed'), findsOneWidget);
+    expect(find.textContaining('No valid chart quote'), findsOneWidget);
   });
 
   testWidgets('backtest remains pinned even with a live notifier', (t) async {
@@ -169,7 +256,7 @@ void main() {
     expect(find.textContaining('SL 70'), findsOneWidget);
     await t.tap(find.text('Sell'));
     await t.pumpAndSettle();
-    expect(find.textContaining('Chart price changed'), findsOneWidget);
+    expect(find.textContaining('Replay bar changed'), findsOneWidget);
     expect(book.positions(gold, '1m', true), isEmpty);
     latest = first;
     await slide(t, 'Target distance', 6);

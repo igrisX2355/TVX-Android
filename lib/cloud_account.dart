@@ -589,12 +589,14 @@ class _CloudAccountScreenState extends State<CloudAccountScreen> {
           if (widget.workspaceStatus case final notifier?)
             ValueListenableBuilder<String>(
               valueListenable: notifier,
-              builder: (context, value, child) => value.isEmpty
-                  ? const SizedBox.shrink()
-                  : Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(value),
-                    ),
+              builder: (context, value, child) => Container(
+                constraints: const BoxConstraints(minHeight: 32),
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  value,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
             ),
           SwitchListTile(
             value: autoSyncEnabled,

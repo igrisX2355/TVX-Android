@@ -462,6 +462,7 @@ class _PricePaneState extends State<PricePane>
   })?
   bracket;
   (String, String)? selectedLevel;
+  int tradePage = 0;
   ChartPoint? pendingAnchor;
   Offset? placementCursor;
   List<Offset>? placementOffsets;
@@ -1377,6 +1378,8 @@ class _PricePaneState extends State<PricePane>
       }
 
       Iterable<Widget> levels() sync* {
+        final badges =
+            <({double anchor, String id, String field, Widget child})>[];
         for (final pos in widget.positions) {
           final long = pos['side'] == 'long', id = pos['id'] as String;
           final entry = (pos['entryPrice'] as num).toDouble(),
@@ -1430,10 +1433,11 @@ class _PricePaneState extends State<PricePane>
             final y = painter.y(price);
             if (y < 0 || y > height) continue;
             final isEntry = field == 'entryPrice';
-            final pnl =
-                ((isEntry ? bars.last.close : price) - entry) *
-                qty *
-                (long ? 1 : -1);
+            final pnl = roundedPnl(
+              ((isEntry ? bars.last.close : price) - entry) *
+                  qty *
+                  (long ? 1 : -1),
+            );
             final color = (isEntry ? !long : label == 'SL')
                 ? const Color(0xffd63748)
                 : const Color(0xff008874);
@@ -1497,7 +1501,13 @@ class _PricePaneState extends State<PricePane>
                       ],
                       Text(
                         '${pnl > 0 ? "+" : ""}${pnl.toStringAsFixed(2)}',
-                        style: digits.copyWith(color: color),
+                        style: digits.copyWith(
+                          color: pnl > 0
+                              ? const Color(0xff008874)
+                              : pnl < 0
+                              ? const Color(0xffd63748)
+                              : Colors.blueGrey,
+                        ),
                       ),
                     ],
                   ),
@@ -1536,90 +1546,132 @@ class _PricePaneState extends State<PricePane>
                       ),
                     ),
                   ),
-                  Positioned(
-                    right: c.maxWidth - w + 5,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: max(1, w - 8)),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: !canEdit
-                            ? isEntry &&
-                                      widget.onPositionClose != null &&
-                                      !selecting
-                                  ? badge
-                                  : IgnorePointer(child: badge)
-                            : Listener(
-                                behavior: HitTestBehavior.opaque,
-                                onPointerDown: (e) {
-                                  _redraw(() => selectedLevel = (id, field));
-                                  bracket ??= (
-                                    id: id,
-                                    field: field,
-                                    price: price,
-                                    y: y,
-                                    start: e.position.dy,
-                                    pointer: e.pointer,
-                                  );
-                                },
-                                onPointerMove: (e) {
-                                  final d = bracket;
-                                  if (d == null || d.pointer != e.pointer) {
-                                    return;
-                                  }
-                                  final next = double.parse(
-                                    painter.price(
-                                      raw(d.y + e.position.dy - d.start),
-                                    ),
-                                  );
-                                  if (next.isFinite && next > 0) {
-                                    _redraw(
-                                      () => bracket = (
-                                        id: id,
-                                        field: field,
-                                        price: next,
-                                        y: d.y,
-                                        start: d.start,
-                                        pointer: d.pointer,
-                                      ),
-                                    );
-                                  }
-                                },
-                                onPointerCancel: (e) {
-                                  if (bracket?.pointer == e.pointer) {
-                                    _redraw(() => bracket = null);
-                                  }
-                                },
-                                onPointerUp: (e) {
-                                  final d = bracket;
-                                  if (d == null || d.pointer != e.pointer) {
-                                    return;
-                                  }
-                                  _redraw(() {
-                                    bracket = null;
-                                    if (d.price != level) selectedLevel = null;
-                                  });
-                                  final above =
-                                      long == (field == 'takeProfitPrice');
-                                  if (d.price != level &&
-                                      (above
-                                          ? d.price > bars.last.close
-                                          : d.price < bars.last.close)) {
-                                    widget.onBracketChanged?.call(
-                                      id,
-                                      field,
-                                      d.price,
-                                    );
-                                  }
-                                },
-                                child: SizedBox(height: 26, child: badge),
-                              ),
-                      ),
-                    ),
-                  ),
                 ],
               ),
             );
+            badges.add((
+              anchor: y,
+              id: id,
+              field: field,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: max(1, w - 8)),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: !canEdit
+                      ? isEntry && widget.onPositionClose != null && !selecting
+                            ? badge
+                            : IgnorePointer(child: badge)
+                      : Listener(
+                          behavior: HitTestBehavior.opaque,
+                          onPointerDown: (e) {
+                            _redraw(() => selectedLevel = (id, field));
+                            bracket ??= (
+                              id: id,
+                              field: field,
+                              price: price,
+                              y: y,
+                              start: e.position.dy,
+                              pointer: e.pointer,
+                            );
+                          },
+                          onPointerMove: (e) {
+                            final d = bracket;
+                            if (d == null || d.pointer != e.pointer) {
+                              return;
+                            }
+                            final next = double.parse(
+                              painter.price(raw(d.y + e.position.dy - d.start)),
+                            );
+                            if (next.isFinite && next > 0) {
+                              _redraw(
+                                () => bracket = (
+                                  id: id,
+                                  field: field,
+                                  price: next,
+                                  y: d.y,
+                                  start: d.start,
+                                  pointer: d.pointer,
+                                ),
+                              );
+                            }
+                          },
+                          onPointerCancel: (e) {
+                            if (bracket?.pointer == e.pointer) {
+                              _redraw(() => bracket = null);
+                            }
+                          },
+                          onPointerUp: (e) {
+                            final d = bracket;
+                            if (d == null || d.pointer != e.pointer) {
+                              return;
+                            }
+                            _redraw(() {
+                              bracket = null;
+                              if (d.price != level) selectedLevel = null;
+                            });
+                            final above = long == (field == 'takeProfitPrice');
+                            if (d.price != level &&
+                                (above
+                                    ? d.price > bars.last.close
+                                    : d.price < bars.last.close)) {
+                              widget.onBracketChanged?.call(id, field, d.price);
+                            }
+                          },
+                          child: SizedBox(height: 26, child: badge),
+                        ),
+                ),
+              ),
+            ));
           }
+        }
+        const spacing = 27.0;
+        final rows = max(1, (height / spacing).floor());
+        final capacity = badges.length <= rows ? rows : max(1, rows - 1);
+        final pages = max(1, (badges.length / capacity).ceil());
+        final page = tradePage % pages;
+        final shown = badges.skip(page * capacity).take(capacity).toList()
+          ..sort((first, second) => first.anchor.compareTo(second.anchor));
+        final bottom = height - (pages > 1 && rows > 1 ? spacing : 0);
+        var nextTop = 0.0;
+        for (final (index, badge) in shown.indexed) {
+          final limit = bottom - (shown.length - index) * spacing;
+          final top = (badge.anchor - 13)
+              .clamp(nextTop, max(nextTop, limit))
+              .toDouble();
+          nextTop = top + spacing;
+          yield Positioned(
+            key: ValueKey(('trade-badge', badge.id, badge.field)),
+            top: top,
+            right: c.maxWidth - w + 5,
+            height: min(26.0, height),
+            child: badge.child,
+          );
+        }
+        if (pages > 1 && !selecting) {
+          yield Positioned(
+            top: max(0, height - spacing),
+            right: rows > 1 ? c.maxWidth - w + 5 : 0,
+            child: GestureDetector(
+              key: const ValueKey('more-trade-levels'),
+              onTap: () => _redraw(() {
+                tradePage = (page + 1) % pages;
+                selectedLevel = null;
+                bracket = null;
+              }),
+              child: Container(
+                padding: const EdgeInsets.all(5),
+                color: Colors.blueGrey,
+                child: Text(
+                  '+${badges.length - shown.length} more',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Colors.white,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+              ),
+            ),
+          );
         }
       }
 

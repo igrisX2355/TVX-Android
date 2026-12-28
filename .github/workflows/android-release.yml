@@ -32,8 +32,12 @@ jobs:
       - name: Resolve packages
         run: flutter pub get
 
-      - name: Build release APK
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Build and verify protected release APK
+        env:
+          TVX_API_ORIGIN: ${{ secrets.TVX_API_ORIGIN }}
+        run: |
+          export PATH="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1):$PATH"
+          sh tool/build_release.sh "$RUNNER_TEMP/tvx-private"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

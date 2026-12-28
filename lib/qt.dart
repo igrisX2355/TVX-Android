@@ -420,7 +420,7 @@ QtStudy calculateQt(
             final inv = inverted.contains(e.key);
             if ((v > extreme(bars[from], false)) !=
                 (extreme(b, inv) > extreme(a, inv))) {
-              names.add(e.key);
+              names.add(marketLabel(e.key));
             }
           }
           if (names.isNotEmpty &&

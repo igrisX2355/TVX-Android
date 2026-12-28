@@ -48,6 +48,11 @@ plot(show ? ta.sma(src, n) : na, "MA")`;
   }
 });
 
+test('TVX symbol metadata keeps the ticker unqualified', async () => {
+  const result = await evaluate(prefix + `plot(syminfo.ticker == "XAGUSD" and syminfo.prefix == "TVX" and syminfo.tickerid == "TVX:XAGUSD" ? 1 : 0, "Brand")`, bars, {symbol:'TVX:XAGUSD'});
+  assert.deepEqual(result.plots.Brand, [1,1,1,1]);
+});
+
 test('local symbol, period, and close times do not use the next bar across gaps', async () => {
   const result = await evaluate(prefix + `plot(time_close, "End")
 plot(syminfo.ticker == "XYZ" ? timeframe.multiplier : 0, "Context")

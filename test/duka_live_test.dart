@@ -59,7 +59,7 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
     },
   );
-  testWidgets('ticket pauses on failure and resumes ticks after the cooldown', (
+  testWidgets('paper fills at the displayed price during tick cooldown', (
     t,
   ) async {
     final markets = (await t.runAsync(loadMarkets))!;
@@ -68,6 +68,7 @@ void main() {
       TvxApp(
         markets,
         initial: const {
+          'telegramPromptShown': true,
           'watch': ['Dukascopy:xauusd'],
         },
         history: (m, f, {int? before}) async => [
@@ -86,7 +87,23 @@ void main() {
     await t.tap(find.byTooltip('Trade'));
     await t.pumpAndSettle();
     expect(calls, 1);
-    expect(find.text('Quote paused'), findsOneWidget);
+    expect(find.text('Quote paused'), findsNothing);
+    await t.tap(find.text('Buy'));
+    await t.pumpAndSettle();
+    expect(
+      t
+          .widget<PricePane>(find.byType(PricePane))
+          .positions
+          .single['entryPrice'],
+      100,
+    );
+    expect(find.text('Buy'), findsOneWidget);
+    await t.tap(find.byTooltip('Hide trades on chart'));
+    await t.pumpAndSettle();
+    expect(find.text('Buy'), findsNothing);
+    await t.tap(find.byTooltip('Show trades on chart'));
+    await t.pumpAndSettle();
+    expect(find.text('Buy'), findsOneWidget);
     await t.pump(const Duration(minutes: 1));
     await t.pumpAndSettle();
     expect(calls, greaterThanOrEqualTo(2));

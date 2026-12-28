@@ -758,10 +758,9 @@ void main() {
       await tester.tap(find.text('Apply synced items'));
       await fixture.drain();
       await tester.pumpAndSettle();
-      expect(
-        state.workspaceStatus.value,
-        contains('Synced successfully — revision 2'),
-      );
+      expect(state.workspaceStatus.value, '✓ Synced successfully');
+      await tester.pump(const Duration(seconds: 10));
+      expect(state.workspaceStatus.value, isEmpty);
       expect(state.p.starredFrames, {'1h'});
       expect(state.starredDrawingTools, contains('ray'));
       expect(state.listName, 'Metals');

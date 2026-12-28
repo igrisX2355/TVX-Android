@@ -42,6 +42,13 @@ app.*.symbols
 
 # Obfuscation related
 app.*.map.json
+*.jks
+*.keystore
+key.properties
+mapping.txt
+.env
+.env.*
+.tvx-private/
 
 # Android Studio will place build artifacts here
 /android/build/

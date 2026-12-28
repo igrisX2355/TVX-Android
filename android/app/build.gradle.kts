@@ -57,7 +57,7 @@ tasks.matching { it.name == "stripReleaseDebugSymbols" }.configureEach {
             .get().asFile
         if (libraries.isDirectory) {
             libraries.listFiles { file -> file.extension == "so" }?.forEach { library ->
-                val process = ProcessBuilder(strip.absolutePath, "--strip-debug", library.absolutePath)
+                val process = ProcessBuilder(strip.absolutePath, "--strip-unneeded", library.absolutePath)
                     .redirectErrorStream(true).start()
                 val outputText = process.inputStream.bufferedReader().use { it.readText() }
                 check(process.waitFor() == 0) { "Failed to strip debug symbols from ${library.name}:\n$outputText" }
@@ -144,6 +144,8 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
             ndk {
                 debugSymbolLevel = "NONE"
             }

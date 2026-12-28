@@ -16,6 +16,8 @@ class Instrument {
   final String symbol, name, provider, id, category;
   final int decimals;
   String get key => '$provider:$id';
+  String get indicatorSymbol =>
+      provider == 'Dukascopy' ? 'TVX:${symbol.toUpperCase()}' : symbol;
 
   Map<String, dynamic> toJson() => {
     'symbol': symbol,
@@ -96,6 +98,17 @@ class Candle {
 }
 
 const providers = ['Dukascopy', 'Binance'];
+double roundedPnl(num value) => value.abs() < .005 ? 0 : value.toDouble();
+
+final _internalProvider = RegExp(
+  r'dukascopy(?::([\w.\-]+))?',
+  caseSensitive: false,
+);
+String marketLabel(String value) => value.replaceAllMapped(
+  _internalProvider,
+  (match) => match[1] == null ? 'TVX' : 'TVX:${match[1]!.toUpperCase()}',
+);
+
 String providerLabel(String provider) => switch (provider.toLowerCase()) {
   'dukascopy' => 'TVX',
   'binance' => 'Binance',

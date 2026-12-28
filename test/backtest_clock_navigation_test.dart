@@ -171,12 +171,14 @@ void main() {
       await _tap(t, 'Backtest order');
       await t.tap(find.text('Sell'));
       await t.pumpAndSettle();
-      // Opposite orders net against the existing long position. The fill is
-      // therefore a close in the trade ledger, rather than a new short entry.
-      expect(_pane(t).positions, isEmpty);
-      final fill = (session['trades'] as List).single;
-      expect(fill['exitPrice'], shown.close);
-      expect(fill['exitTime'], shown.time);
+      expect(_pane(t).positions.map((position) => position['side']), [
+        'long',
+        'short',
+      ]);
+      expect(session['trades'], isEmpty);
+      final fill = _pane(t).positions.last;
+      expect(fill['entryPrice'], shown.close);
+      expect(fill['entryBar']['time'], shown.time);
       expect(session['replayCutoff'], shown.time + 300);
       await t.pumpWidget(const SizedBox.shrink());
     },

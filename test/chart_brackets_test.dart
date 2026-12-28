@@ -35,6 +35,7 @@ void main() {
     bool editable = true,
     int bar = 99,
     ValueChanged<int>? choose,
+    int count = 1,
   }) async {
     // The regular plot spans 30 price units over 300 px before margins.
     await t.pumpWidget(
@@ -63,7 +64,11 @@ void main() {
             drawings: const [],
             style: 'Candles',
             grid: true,
-            positions: [position],
+            positions: [
+              position,
+              for (var index = 2; index <= count; index++)
+                {...position, 'id': 'p$index', 'side': 'short'},
+            ],
             onBracketChanged: editable
                 ? (id, field, price) => changes.add((id, field, price))
                 : null,
@@ -77,6 +82,31 @@ void main() {
       ),
     );
   }
+
+  testWidgets('overlapping trades keep independent controls and P&L colors', (
+    tester,
+  ) async {
+    await mount(tester, count: 2);
+    expect(
+      tester.widget<Text>(find.text('+10.00')).style!.color,
+      const Color(0xff008874),
+    );
+    expect(
+      tester.widget<Text>(find.text('-10.00')).style!.color,
+      const Color(0xffd63748),
+    );
+    expect(
+      tester
+          .getRect(find.text('Buy'))
+          .overlaps(tester.getRect(find.text('Sell'))),
+      isFalse,
+    );
+    await mount(tester, count: 10);
+    await tester.tap(find.byKey(const ValueKey('more-trade-levels')));
+    await tester.pump();
+    expect(find.text('Buy'), findsNothing);
+    expect(find.text('Sell'), findsWidgets);
+  });
 
   testWidgets('read-only levels show size and signed live and exit P&L', (
     t,

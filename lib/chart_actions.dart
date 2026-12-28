@@ -83,7 +83,7 @@ extension _ChartActions on _TerminalState {
     final sell = price > latest ? 'limit' : 'stop';
     final enabled =
         !book.reviewing &&
-        pane.error == null &&
+        (pane.error == null || !replay && pane.bars.isNotEmpty) &&
         (!pane.offline || replay) &&
         price > 0;
     return [
@@ -220,6 +220,7 @@ extension _ChartActions on _TerminalState {
     );
     final form = GlobalKey<FormState>();
     final wasReplay = replay, session = book.activeReplayId;
+    final quote = _tradeQuote(pane);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -306,9 +307,11 @@ extension _ChartActions on _TerminalState {
         quantity == null)
       return;
     try {
-      if (pane.error != null || paused)
-        throw StateError('Quote paused. Reopen the order.');
-      final current = visible(pane).last;
+      if (!replay) book.requirePaperAccess();
+      final current = quote();
+      if (current == null)
+        throw StateError('No valid chart quote. Reopen the order.');
+      if (!replay) book.mark(pane.m, pane.frame, current, replay: false);
       final kind = (side == 'long') == (level < current.close)
           ? 'limit'
           : 'stop';
@@ -327,7 +330,7 @@ extension _ChartActions on _TerminalState {
       );
       _refresh();
     } catch (e) {
-      message('$e');
+      message(tradeError(e));
     }
   }
 

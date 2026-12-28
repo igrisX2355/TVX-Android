@@ -408,7 +408,7 @@ class _QtSettingsState extends State<QtSettings> {
                     for (final key in comparisons.keys)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(key),
+                        title: Text(marketLabel(key)),
                         subtitle: const Text('Invert correlation'),
                         leading: Checkbox(
                           value: comparisons[key],
@@ -416,7 +416,7 @@ class _QtSettingsState extends State<QtSettings> {
                               setState(() => comparisons[key] = v!),
                         ),
                         trailing: IconButton(
-                          tooltip: 'Remove $key',
+                          tooltip: 'Remove ${marketLabel(key)}',
                           icon: const Icon(Icons.remove_circle_outline),
                           onPressed: () => setState(() {
                             comparisons.remove(key);
