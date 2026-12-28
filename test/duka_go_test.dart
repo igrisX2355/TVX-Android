@@ -1,9 +1,47 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tvx_pro/duka_go.dart';
 import 'package:tvx_pro/dukascopy.dart';
 import 'package:tvx_pro/markets.dart';
 
 void main() {
+  test(
+    'older limit recovery clips the submission minute before aggregating',
+    () async {
+      const instrument = Instrument(
+        'ABC',
+        'Index',
+        'Dukascopy',
+        'abc',
+        'Index',
+        2,
+        code: 'ABC',
+      );
+      final calls = <(String, int, int)>[];
+      final bars = await dukaLimitBars(
+        instrument,
+        '5m',
+        75000,
+        300000,
+        archive: (code, kind, from, until) async {
+          calls.add((kind, from, until));
+          return utf8.encode(
+            jsonEncode({
+              'rows': [
+                [75000, 90, 90, 90, 90, 1],
+                [76000, 100, 100, 100, 100, 0],
+                [120000, 100, 110, 94, 101, 2],
+                [300000, 90, 90, 90, 90, 1],
+              ],
+            }),
+          );
+        },
+      );
+      expect(calls, [('tick', 75001, 120000), ('minute', 120000, 300000)]);
+      expect(bars.map((bar) => bar.low), [100, 94]);
+    },
+  );
+
   test('Go archive rows clip before aggregation and preserve bid volume', () {
     final data = {
       'rows': [

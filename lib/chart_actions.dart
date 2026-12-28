@@ -90,17 +90,17 @@ extension _ChartActions on _TerminalState {
       (
         'Buy 1 $symbol @ $level $buy',
         Icons.keyboard_double_arrow_up,
-        enabled ? () => _priceOrder(pane, price, 'long') : null,
+        enabled ? () => _priceOrder(pane, price, 'long', buy) : null,
       ),
       (
         'Sell 1 $symbol @ $level $sell',
         Icons.keyboard_double_arrow_down,
-        enabled ? () => _priceOrder(pane, price, 'short') : null,
+        enabled ? () => _priceOrder(pane, price, 'short', sell) : null,
       ),
       (
         'Add order on $symbol at $level…',
         Icons.add_chart,
-        enabled ? () => _priceOrder(pane, price) : null,
+        enabled ? () => _priceOrder(pane, price, 'long', buy) : null,
       ),
       (
         'Add one-time alert on $symbol at $level',
@@ -211,20 +211,22 @@ extension _ChartActions on _TerminalState {
 
   Future<void> _priceOrder(
     _Pane pane,
-    double selected, [
-    String side = 'long',
-  ]) async {
+    double selected,
+    String side,
+    String kind,
+  ) async {
     final size = TextEditingController(text: '1');
     final price = TextEditingController(
       text: selected.toStringAsFixed(pane.m.decimals),
     );
     final form = GlobalKey<FormState>();
     final wasReplay = replay, session = book.activeReplayId;
-    final quote = _tradeQuote(pane);
+    final quote = _tradeQuote(pane, limitRequest: true);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => AlertDialog(
+          scrollable: true,
           title: Text(
             '${wasReplay ? 'Backtest' : 'Paper'} order · ${pane.m.symbol}',
           ),
@@ -241,6 +243,15 @@ extension _ChartActions on _TerminalState {
                   ],
                   onChanged: (value) => update(() => side = value!),
                 ),
+                if (!wasReplay)
+                  DropdownButtonFormField<String>(
+                    initialValue: kind,
+                    items: const [
+                      DropdownMenuItem(value: 'limit', child: Text('Limit')),
+                      DropdownMenuItem(value: 'stop', child: Text('Stop')),
+                    ],
+                    onChanged: (value) => update(() => kind = value!),
+                  ),
                 TextFormField(
                   controller: size,
                   decoration: const InputDecoration(labelText: 'Quantity'),
@@ -267,10 +278,14 @@ extension _ChartActions on _TerminalState {
                         : 'Enter a positive price';
                   },
                 ),
-                const Padding(
-                  padding: EdgeInsets.only(top: 12),
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
                   child: Text(
-                    'Limit or stop is determined from the current bid. Pending orders run while the app is active.',
+                    wasReplay
+                        ? 'Limit or stop is determined from the current bid.'
+                        : kind == 'limit'
+                        ? 'Fills at the limit price when reached. Placing takes trading control on this device.'
+                        : 'Stops may fill beyond the stop price.',
                   ),
                 ),
               ],
@@ -304,17 +319,38 @@ extension _ChartActions on _TerminalState {
         replay != wasReplay ||
         session != book.activeReplayId ||
         level == null ||
-        quantity == null)
+        quantity == null) {
       return;
+    }
     try {
-      if (!replay) book.requirePaperAccess();
       final current = quote();
-      if (current == null)
+      if (current == null) {
         throw StateError('No valid chart quote. Reopen the order.');
-      if (!replay) book.mark(pane.m, pane.frame, current, replay: false);
-      final kind = (side == 'long') == (level < current.close)
-          ? 'limit'
-          : 'stop';
+      }
+      if (replay) {
+        kind = (side == 'long') == (level < current.close) ? 'limit' : 'stop';
+      } else {
+        final sync = _paperSync;
+        if (kind == 'limit') {
+          final request = paperLimitRequest(
+            pane.m,
+            pane.frame,
+            current,
+            side: side,
+            price: level,
+            quantity: quantity,
+          );
+          if (sync != null) {
+            await sync.placeLimit(pane.m, request);
+          } else {
+            book.applyPaperLimit(pane.m, request, const []);
+            _refreshTrades();
+          }
+          return;
+        }
+        book.requirePaperAccess();
+        book.mark(pane.m, pane.frame, current, replay: false);
+      }
       book.schedule(
         pane.m,
         pane.frame,
@@ -334,8 +370,48 @@ extension _ChartActions on _TerminalState {
     }
   }
 
+  List<RowData> _paperLimits(_Pane pane) => replay || pane.offline
+      ? const []
+      : _paperSync?.limits(pane.m, pane.frame) ??
+            book
+                .priceActions(pane.m, pane.frame, false)
+                .where(
+                  (action) =>
+                      action['kind'] == 'limit' &&
+                      action['status'] == 'pending',
+                )
+                .toList();
+
+  Future<void> _cancelLimit(_Pane pane, String id) async {
+    if (replay ||
+        pane.offline ||
+        !_paperLimits(pane).any((row) => row['id'] == id)) {
+      return;
+    }
+    await _cancelPaperLimit(pane.m, pane.frame, id);
+  }
+
+  Future<void> _cancelPaperLimit(Instrument market, String frame, String id) async {
+    try {
+      final sync = _paperSync;
+      if (sync != null) {
+        await sync.cancelLimit(market, frame, id);
+      } else {
+        book.cancelAction(market, frame, false, id);
+        _refreshTrades();
+      }
+    } catch (error) {
+      if (mounted) message(tradeError(error));
+    }
+  }
+
   Future<void> _managePriceActions(_Pane pane) async {
-    final actions = book.priceActions(pane.m, pane.frame, replay);
+    final limits = _paperLimits(pane);
+    final actions = [
+      for (final action in book.priceActions(pane.m, pane.frame, replay))
+        if (!limits.any((limit) => limit['id'] == action['id'])) action,
+      ...limits,
+    ];
     if (actions.isEmpty) {
       message('No orders or alerts on this chart.');
       return;
@@ -343,13 +419,21 @@ extension _ChartActions on _TerminalState {
     await _actionSheet('Orders and alerts · ${pane.m.symbol}', [
       for (final action in actions.reversed)
         (
-          '${action['kind']} @ ${action['price']} · ${action['status']}${action['status'] == 'pending' ? ' · Cancel' : ''}',
+          '${action['kind']} @ ${action['price']} · ${action['progress'] ?? action['status']}${action['status'] == 'pending' && action['cancel'] != true ? ' · Cancel' : ''}',
           action['kind'] == 'alert'
               ? Icons.notifications_outlined
               : Icons.receipt_long_outlined,
-          action['status'] == 'pending' && !book.reviewing
+          action['status'] == 'pending' &&
+                  action['cancel'] != true &&
+                  !book.reviewing
               ? () {
-                  if (!replay && action['kind'] != 'alert' && !book.canExecutePaper) {
+                  if (!replay && action['kind'] == 'limit') {
+                    unawaited(_cancelLimit(pane, action['id']));
+                    return;
+                  }
+                  if (!replay &&
+                      action['kind'] != 'alert' &&
+                      !book.canExecutePaper) {
                     message('Paper trading is read only.');
                     return;
                   }

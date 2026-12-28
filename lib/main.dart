@@ -41,6 +41,7 @@ import 'account_avatar.dart';
 import 'tvx_cloud_client.dart';
 import 'economic_calendar.dart';
 import 'timeframe_picker.dart';
+import 'timeframe.dart' show timeframeEnd;
 
 part 'chart_actions.dart';
 part 'study_settings.dart';
@@ -665,6 +666,11 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     _paperStatus.value = '';
   }
 
+  void _refreshTrades() {
+    _syncLive();
+    setState(() {});
+  }
+
   void _startPaper() {
     _stopPaper();
     if (!cloudClient.signedIn || _activeWorkspaceUserId == null) return;
@@ -676,12 +682,13 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
     final sync = PaperSync(
       client: cloudClient, book: book, state: _paperState,
+      marketFor: (key) => catalog[key],
+      limitHistory: _limitHistory,
       persist: () => _persistLocalWorkspace(requireDurable: true),
       changed: () {
         if (!mounted) return;
         _paperStatus.value = _paperSync!.summary;
-        _syncLive();
-        setState(() {});
+        _refreshTrades();
       },
       history: (row) async {
         final market = _accountMarket(row);
@@ -691,8 +698,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         if (bars.isEmpty || !bars.any((bar) => bar.time == row['replayTime'])) {
           throw const FormatException('Paper history incomplete');
         }
+        final touches = await _limitTouches(market, frame, row);
         return () {
           _restoredPositions.remove(row['id']);
+          touches();
           book.markPaperHistory(market, frame, bars);
         };
       },
@@ -1421,6 +1430,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     _queuePriceUpdate();
     if (paused) {
       play?.cancel();
+      _restoredPositions.addAll(
+        _accounts.map((entry) => entry.$1['id'] as String),
+      );
       save();
       _binance?.subscribe({});
     } else {
@@ -2747,6 +2759,17 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                 icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
                 onPressed: () async {
                   final id = action['id'];
+                  if (!isReplay &&
+                      action['kind'] == 'limit' &&
+                      action['status'] == 'pending') {
+                    final market = _accountMarket(account);
+                    if (market == null) {
+                      message('Instrument unavailable');
+                      return;
+                    }
+                    await _cancelPaperLimit(market, account['timeframe'], id);
+                    return;
+                  }
                   if (action['kind'] == 'alert') {
                     final cloudId =
                         action['cloudAlertId'] ??
@@ -3206,6 +3229,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         if (updates.isEmpty) continue;
         pane.tickCursor = ticks.last.timeMs;
         pane.bars = mergeBinance(pane.bars, updates);
+        _paperSync?.observeLimits(market, pane.frame, updates);
         book.markPaperHistory(market, pane.frame, updates);
         _indicators(pane);
       }
@@ -3284,8 +3308,10 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
               min(previous.low, price),
               price,
               previous.volume,
+              tickMs: ms,
             )
-          : Candle(time, price, price, price, price, 0);
+          : Candle(time, price, price, price, price, 0, tickMs: ms);
+      _paperSync?.observeLimits(m, frame, [bar]);
       _onKline(binanceChannel(m, frame), bar);
     }
 
@@ -3448,6 +3474,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     final revision = account['updatedAt'];
     try {
       final bars = await _currentHistory(market, frame, paperOnly: true);
+      await _recoverRestoredLimits(market, frame);
       if (mounted &&
           !paused &&
           account['updatedAt'] == revision &&
@@ -3471,9 +3498,127 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     }
   }
 
-  Future<List<Candle>> _currentHistory(Instrument market, String frame, {bool paperOnly = false}) async {
+  Future<List<Candle>> _limitHistory(Instrument market, RowData request) async {
+    final bid = request['quote']?['close'] as num?;
+    if (bid != null &&
+        (request['side'] == 'long'
+            ? bid <= request['price']
+            : bid >= request['price'])) {
+      return const [];
+    }
+    final frame = request['frame'] as String;
+    final since = DateTime.parse(request['createdAt']).millisecondsSinceEpoch;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final start = dukaBucket(since ~/ 1000, frame);
+    final end = timeframeEnd(start, frame) * 1000;
+    final samples = <Candle>[];
+    if (market.provider == 'Dukascopy' &&
+        (widget.app.dukaSource != null || widget.app.history == historyFor)) {
+      final recent = request['quote'] != null && now - since < 295000;
+      final bars = await dukaLimitBars(
+        market,
+        frame,
+        since,
+        recent ? now + 1 : min(end, now + 1),
+        source: widget.app.dukaSource,
+      );
+      samples.addAll(bars.map(LimitSample.new));
+      if (recent) return samples;
+    } else if (market.provider == 'Binance' &&
+        end - since > 60000 &&
+        now - since > 60000) {
+      final minutes = await _currentHistory(
+        market,
+        '1m',
+        paperOnly: true,
+        since: since ~/ 1000,
+      );
+      samples.addAll(
+        minutes
+            .where((bar) => bar.time * 1000 > since && bar.time * 1000 < end)
+            .map(
+              (bar) => LimitSample(
+                Candle(
+                  start,
+                  bar.open,
+                  bar.high,
+                  bar.low,
+                  bar.close,
+                  bar.volume,
+                ),
+              ),
+            ),
+      );
+    }
+    if (request['quote'] != null && now >= end) {
+      final history = await _currentHistory(
+        market,
+        frame,
+        paperOnly: true,
+        since: start,
+      );
+      if (history.isEmpty) {
+        throw const FormatException('Paper history incomplete');
+      }
+      samples.addAll(history.where((bar) => bar.time > start));
+    }
+    return samples;
+  }
+
+  Future<void> _recoverRestoredLimits(Instrument market, String frame) async {
+    if (_paperSync != null ||
+        !book.canExecutePaper ||
+        _restoredPositions.isEmpty) {
+      return;
+    }
+    final id = book.paperAccountId(market, frame);
+    if (id == null || !_restoredPositions.contains(id)) return;
+    final row = book.paper.firstWhere((account) => account['id'] == id);
+    if (!book
+        .priceActions(market, frame, false)
+        .any(
+          (action) =>
+              action['kind'] == 'limit' && action['status'] == 'pending',
+        )) {
+      return;
+    }
+    final apply = await _limitTouches(market, frame, row);
+    if (mounted && !paused && _paperSync == null && book.paper.contains(row)) {
+      apply();
+      _restoredPositions.remove(id);
+    }
+  }
+
+  Future<void Function()> _limitTouches(
+    Instrument market,
+    String frame,
+    RowData row,
+  ) async {
+    final samples = <RowData, List<Candle>>{};
+    for (final action in book.priceActions(market, frame, false).toList()) {
+      if (action['kind'] == 'limit' &&
+          action['status'] == 'pending' &&
+          action['entryBar']['time'] >= row['replayTime']) {
+        samples[action] = await _limitHistory(market, {
+          ...action,
+          'frame': frame,
+        });
+      }
+    }
+    return () {
+      if (!book.canExecutePaper) return;
+      samples.forEach((action, bars) => book.recoverLimit(row, action, bars));
+    };
+  }
+
+  Future<List<Candle>> _currentHistory(
+    Instrument market,
+    String frame, {
+    bool paperOnly = false,
+    int? since,
+  }) async {
     final latest = await widget.app.history(market, frame);
-    final start = book.paperHistoryStart(market, frame);
+    final start = since ?? book.paperHistoryStart(market, frame);
     if (start == null || latest.isEmpty || latest.first.time <= start) {
       return latest;
     }
@@ -3626,6 +3771,8 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
         if (m.provider == 'Dukascopy') {
           pane.tickCursor = max(pane.tickCursor ?? 0, snapshot);
         }
+        await _recoverRestoredLimits(m, f);
+        if (!current()) return;
         book.markPaperHistory(
           m,
           f,
@@ -4230,6 +4377,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
   Widget _paneContent(int i) {
     final item = panes[i];
     final positions = book.positions(item.m, item.frame, replay);
+    final limits = _paperLimits(item);
     final quote = _tradeQuote(item);
     final editable =
         !item.hideTrades &&
@@ -4400,6 +4548,12 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                           positions: item.hideTrades || choosing
                               ? const []
                               : positions,
+                          pendingLimits:
+                              item.hideTrades || choosing || selectingCandle
+                              ? const []
+                              : limits,
+                          onLimitCancel: (id) =>
+                              unawaited(_cancelLimit(item, id)),
                           onPaneSizesChanged: save,
                           onPositionClose: !editable
                               ? null
@@ -4566,7 +4720,9 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
                       if (selected != null) _drawingOverlay(item, selected),
                       if (!selectingCandle &&
                           !_capturing &&
-                          (positions.isNotEmpty || item.hideTrades))
+                          (positions.isNotEmpty ||
+                              limits.isNotEmpty ||
+                              item.hideTrades))
                         Positioned(
                           left: 0,
                           bottom: item.error == null ? 28 : 60,
@@ -5956,7 +6112,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
     );
   }
 
-  Candle? Function() _tradeQuote(_Pane pane) {
+  Candle? Function() _tradeQuote(_Pane pane, {bool limitRequest = false}) {
     final frame = pane.frame, market = pane.m, session = book.activeReplayId;
     final generation = cloudClient.sessionGeneration;
     final reset = cloudClient.resetGeneration;
@@ -5977,7 +6133,7 @@ class _TerminalState extends State<_Terminal> with WidgetsBindingObserver {
           isReplay && pane.error != null ||
           !isReplay &&
               (pane.offline ||
-                  !book.canExecutePaper ||
+                  !limitRequest && !book.canExecutePaper ||
                   account != book.paperAccountId(market, frame)))
         return null;
       final displayed = visible(pane).lastOrNull;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -12,12 +13,22 @@ const market = Instrument('XAUUSD', 'Gold', 'Dukascopy', 'xauusd', 'Metals', 2);
 const firstBar = Candle(60, 100, 101, 99, 100, 1);
 const secondBar = Candle(120, 100, 103, 99, 102, 2);
 
+class _Offline extends _Phone {
+  _Offline() : super(1) {
+    offline = true;
+  }
+  @override
+  bool get signedIn => true;
+}
+
 class _Phone extends TvxCloudClient {
   _Phone(int port)
     : super(Uri.parse('http://127.0.0.1:$port'), allowLoopbackHttp: true);
   bool loseReply = false;
+  bool offline = false;
   @override
   Future<RowData> paper(String method, String suffix, {RowData? body}) async {
+    if (offline) throw const SocketException('Offline');
     final response = await super.paper(method, suffix, body: body);
     if (loseReply && method == 'PUT') {
       loseReply = false;
@@ -29,6 +40,48 @@ class _Phone extends TvxCloudClient {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'offline local-only intent can be withdrawn and never crosses an account reset',
+    () async {
+      final client = _Offline();
+      addTearDown(client.close);
+      final state = <String, dynamic>{};
+      final book = TradingBook()..paperAccess = () => false;
+      final snapshots = <RowData>[];
+      PaperSync phone() => PaperSync(
+        client: client,
+        book: book,
+        state: state,
+        persist: () async => snapshots.add(jsonDecode(jsonEncode(state))),
+        changed: () {},
+        reset: () {},
+        history: (row) async => () {},
+        marketFor: (key) => market,
+        limitHistory: (market, item) async => const [],
+      );
+      final sync = phone();
+      addTearDown(sync.dispose);
+      final order = paperLimitRequest(
+        market,
+        '1m',
+        firstBar,
+        side: 'long',
+        price: 99,
+        quantity: 1,
+      );
+      await sync.placeLimit(market, order);
+      expect(snapshots.last['limits'].single['id'], order['id']);
+      expect(book.paper, isEmpty);
+      await sync.cancelLimit(market, '1m', order['id']);
+      expect(sync.limits(market, '1m'), isEmpty);
+      expect(snapshots.last['limits'], isEmpty);
+      await sync.placeLimit(market, order);
+      client.resetGeneration++;
+      final fresh = phone();
+      addTearDown(fresh.dispose);
+      expect(fresh.limits(market, '1m'), isEmpty);
+    },
+  );
   test(
     'read-only mirrors cannot create, fill, cancel, amend or close paper orders',
     () {
@@ -156,15 +209,18 @@ void main() {
         if (!opened.isCompleted) opened.complete();
       });
       await opened.future.timeout(const Duration(seconds: 4));
-      PaperSync phone(_Phone client) {
+      PaperSync phone(_Phone client, {RowData? saved, RowData? records}) {
         final book = TradingBook();
+        if (records != null) book.restore(records);
         final sync = PaperSync(
           client: client,
           book: book,
-          state: {},
+          state: saved ?? {},
           persist: () async {},
           changed: () {},
           history: (row) async => () {},
+          marketFor: (key) => key == market.key ? market : null,
+          limitHistory: (market, request) async => const [],
           reset: () {},
         );
         book.paperAccess = () => sync.writable;
@@ -229,8 +285,72 @@ void main() {
       await writer.sync();
       expect(writer.writable, isFalse);
       expect(mirror.writable, isTrue, reason: mirror.status);
+      final order = paperLimitRequest(
+        market,
+        '1m',
+        secondBar,
+        side: 'long',
+        price: 98,
+        quantity: 2,
+        submitted: DateTime.fromMillisecondsSinceEpoch(135000),
+      );
+      final touched = paperLimitRequest(
+        market,
+        '1m',
+        secondBar,
+        side: 'long',
+        price: 100,
+        quantity: 3,
+        submitted: DateTime.fromMillisecondsSinceEpoch(135000),
+      );
+      first.offline = true;
+      await writer.placeLimit(market, order);
+      expect(writer.limits(market, '1m').single['progress'], 'Queued');
+      await writer.placeLimit(market, touched);
+      writer.observeLimits(market, '1m', const [
+        Candle(120, 100, 103, 97, 97, 3, tickMs: 134000),
+        Candle(120, 100, 103, 97, 99, 4, tickMs: 136000),
+        Candle(120, 100, 103, 97, 102, 5, tickMs: 137000),
+      ]);
+      writer.dispose();
+      final restored = phone(
+        first,
+        saved: jsonDecode(jsonEncode(writer.state)),
+        records: jsonDecode(jsonEncode(writer.book.toJson())),
+      );
+      first.offline = false;
+      first.loseReply = true;
+      await restored.sync();
+      expect(restored.state['pending'], isNotNull, reason: restored.status);
+      await restored.sync();
+      expect(restored.state['pending'], isNull);
+      expect(restored.state['limits'], isEmpty);
+      expect(restored.writable, isTrue, reason: restored.status);
+      await mirror.sync();
+      expect(mirror.writable, isFalse);
+      expect(mirror.limits(market, '1m').single['id'], order['id']);
+      expect(mirror.book.positions(market, '1m', false), hasLength(3));
+      expect(
+        mirror.book.positions(market, '1m', false).last['entryPrice'],
+        100,
+      );
+      second.offline = true;
+      await mirror.cancelLimit(market, '1m', order['id']);
+      expect(mirror.limits(market, '1m').single['progress'], 'Cancelling');
+      second.offline = false;
+      await mirror.sync();
+      expect(mirror.writable, isTrue, reason: mirror.status);
+      await Future.wait([restored.sync(), restored.sync()]);
+      expect(restored.writable, isFalse);
+      expect(restored.limits(market, '1m'), isEmpty);
+      expect(
+        restored.book
+            .priceActions(market, '1m', false)
+            .map((row) => row['status']),
+        ['cancelled', 'filled'],
+      );
       final archived = {
-        ...portablePaper(writer.book.paper.single),
+        ...portablePaper(restored.book.paper.single),
         'label': 'Other account',
       };
       await first.paper(

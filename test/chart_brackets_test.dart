@@ -36,6 +36,8 @@ void main() {
     int bar = 99,
     ValueChanged<int>? choose,
     int count = 1,
+    List<Map<String, dynamic>> pending = const [],
+    ValueChanged<String>? cancel,
   }) async {
     // The regular plot spans 30 price units over 300 px before margins.
     await t.pumpWidget(
@@ -65,10 +67,12 @@ void main() {
             style: 'Candles',
             grid: true,
             positions: [
-              position,
+              if (count > 0) position,
               for (var index = 2; index <= count; index++)
                 {...position, 'id': 'p$index', 'side': 'short'},
             ],
+            pendingLimits: pending,
+            onLimitCancel: cancel,
             onBracketChanged: editable
                 ? (id, field, price) => changes.add((id, field, price))
                 : null,
@@ -82,6 +86,49 @@ void main() {
       ),
     );
   }
+
+  testWidgets('limit anchors stay at price, labels stack and cancel by ID', (
+    tester,
+  ) async {
+    final cancelled = <String>[];
+    final orders = [
+      {'id': 'first', 'side': 'long', 'quantity': 2, 'price': 97.0},
+      {
+        'id': 'second',
+        'side': 'short',
+        'quantity': 1.5,
+        'price': 97.0,
+        'progress': 'Queued',
+      },
+      {
+        'id': 'last',
+        'side': 'long',
+        'quantity': 1,
+        'price': 97.0,
+        'progress': 'Cancelling',
+      },
+    ];
+    await mount(
+      tester,
+      count: 0,
+      pending: orders,
+      cancel: cancelled.add,
+      editable: false,
+    );
+    final buy = find.text('Buy Limit  2 @ 97.00');
+    final sell = find.text('Sell Limit  1.5 @ 97.00 · Queued');
+    expect(tester.getRect(buy).overlaps(tester.getRect(sell)), isFalse);
+    expect(
+      tester.getCenter(find.byKey(const ValueKey(('first', 'limit')))).dy,
+      tester.getCenter(find.byKey(const ValueKey(('second', 'limit')))).dy,
+    );
+    expect(find.byKey(const ValueKey('cancel-limit-last')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('cancel-limit-second')));
+    await tester.pumpAndSettle();
+    expect(cancelled, ['second']);
+    await mount(tester, count: 0, pending: orders, choose: (_) {});
+    expect(buy, findsNothing);
+  });
 
   testWidgets('overlapping trades keep independent controls and P&L colors', (
     tester,

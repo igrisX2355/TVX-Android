@@ -91,9 +91,11 @@ class Candle {
     this.high,
     this.low,
     this.close,
-    this.volume,
-  );
+    this.volume, {
+    this.tickMs,
+  });
   final int time;
+  final int? tickMs;
   final double open, high, low, close, volume;
 }
 

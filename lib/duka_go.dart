@@ -40,6 +40,65 @@ Future<List<DukaTick>> fetchDukaTicks(Instrument market, int since) async {
   return decodeDukaTicks(await DukaNode.ticks(code, since));
 }
 
+Future<List<Candle>> dukaLimitBars(
+  Instrument market,
+  String frame,
+  int since,
+  int until, {
+  DukaSource? source,
+  Future<List<int>> Function(String, String, int, int) archive =
+      DukaNode.archive,
+}) async {
+  if (until <= since + 1) return const [];
+  if (source != null ||
+      DateTime.now().millisecondsSinceEpoch - since < 295000) {
+    final ticks = await (source ?? fetchDukaTicks)(market, since);
+    return [
+      for (final tick in ticks)
+        if (tick.timeMs > since && tick.timeMs < until)
+          Candle(
+            dukaBucket(tick.timeMs ~/ 1000, frame),
+            tick.bid,
+            tick.bid,
+            tick.bid,
+            tick.bid,
+            tick.volume,
+            tickMs: tick.timeMs,
+          ),
+    ];
+  }
+  final bars = <Candle>[];
+  var cursor = since + 1;
+  while (cursor < until) {
+    final useTicks = cursor % 60000 != 0 || frame.endsWith('s');
+    final end = min(
+      until,
+      useTicks ? (cursor ~/ 60000 + 1) * 60000 : cursor + 86400000,
+    );
+    final bytes = await archive(
+      market.code!,
+      useTicks ? 'tick' : 'minute',
+      cursor,
+      end,
+    );
+    final payload = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    final clipped = decodeDuka(
+      payload,
+      useTicks ? '1s' : frame,
+      fromMs: cursor,
+      untilMs: end,
+    );
+    for (final bar in clipped) {
+      bars.add(useTicks
+          ? Candle(dukaBucket(bar.time, frame), bar.open, bar.high, bar.low,
+              bar.close, bar.volume)
+          : bar);
+    }
+    cursor = end;
+  }
+  return bars;
+}
+
 // Return successive snapshots so a stop and target touched in a single poll
 // are evaluated in tick order. Never re-add volume from an earlier poll.
 List<Candle> dukaUpdates(
@@ -61,8 +120,9 @@ List<Candle> dukaUpdates(
             min(t.bid, bar.low),
             t.bid,
             bar.volume + t.volume,
+            tickMs: t.timeMs,
           )
-        : Candle(time, t.bid, t.bid, t.bid, t.bid, t.volume);
+        : Candle(time, t.bid, t.bid, t.bid, t.bid, t.volume, tickMs: t.timeMs);
     out.add(bar);
   }
   return out;

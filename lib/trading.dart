@@ -141,6 +141,38 @@ RowData _bar(Candle b) => {
   'volume': b.volume,
 };
 
+RowData paperLimitRequest(
+  Instrument market,
+  String frame,
+  Candle quote, {
+  required String side,
+  required double price,
+  required double quantity,
+  DateTime? submitted,
+}) => {
+  'id': _id(),
+  'market': market.key,
+  'frame': frame,
+  'side': side,
+  'price': price,
+  'quantity': _round(quantity),
+  'quote': _bar(quote),
+  'createdAt': (submitted ?? DateTime.now()).toUtc().toIso8601String(),
+};
+
+class LimitSample extends Candle {
+  LimitSample(Candle bar)
+    : super(
+        bar.time,
+        bar.open,
+        bar.high,
+        bar.low,
+        bar.close,
+        bar.volume,
+        tickMs: bar.tickMs,
+      );
+}
+
 // One pip is 0.10 for gold, 0.0001 for forex (0.01 for JPY),
 // one point for indices, and one quoted increment for other instruments.
 double paperPipSize(Instrument market) {
@@ -607,6 +639,138 @@ class TradingBook extends ChangeNotifier {
         (a) => a['status'] == 'pending',
       );
 
+  void validateLimit(Instrument market, RowData request) {
+    if (market.key != request['market']) throw StateError('Market changed.');
+    _validate(
+      request['side'],
+      (request['quantity'] as num).toDouble(),
+      (request['price'] as num).toDouble(),
+      null,
+      null,
+    );
+    final pending = priceActions(
+      market,
+      request['frame'],
+      false,
+    ).where((action) => action['status'] == 'pending');
+    if (pending.length >= 100) {
+      throw StateError('Limit this chart to 100 active orders and alerts.');
+    }
+  }
+
+  void applyPaperLimit(
+    Instrument market,
+    RowData request,
+    List<Candle> missed,
+  ) {
+    requirePaperAccess();
+    final frame = request['frame'] as String;
+    if (priceActions(
+      market,
+      frame,
+      false,
+    ).any((row) => row['id'] == request['id'])) {
+      return;
+    }
+    validateLimit(market, request);
+    final quote = _readBar(request['quote']);
+    var account = _find(market, frame, false);
+    if (account == null) {
+      account = _create(
+        market,
+        frame,
+        quote,
+        100000,
+        'Paper ${market.symbol} $frame',
+      );
+      paper.add(account);
+      _update(account, quote, notify: false);
+    } else if (account['status'] != 'active') {
+      throw StateError('Paper account is no longer active.');
+    } else if (quote.time > account['replayTime'] ||
+        quote.time == account['replayTime'] &&
+            (quote.volume > account['replayBar']['volume'] ||
+                quote.volume == account['replayBar']['volume'] &&
+                    !DateTime.parse(
+                      request['createdAt'],
+                    ).isBefore(DateTime.parse(account['updatedAt'])))) {
+      _mark(account, quote, false);
+    }
+    final submitted = DateTime.parse(
+      request['createdAt'],
+    ).millisecondsSinceEpoch;
+    final start = timeframeBucket(submitted ~/ 1000, frame);
+    final action = <String, dynamic>{
+      for (final key in ['id', 'side', 'quantity', 'price', 'createdAt'])
+        key: request[key],
+      'kind': 'limit',
+      'status': 'pending',
+      'above': request['side'] == 'short',
+      'entryBar': start <= quote.time
+          ? _range(quote)
+          : {'time': start, 'low': quote.close, 'high': quote.close},
+    };
+    (account['priceActions'] ??= <RowData>[]).add(action);
+    final latest = _readBar(account['replayBar']);
+    final price = (action['price'] as num).toDouble();
+    if (action['above'] ? quote.close >= price : quote.close <= price) {
+      _fillAction(account, action, quote, price);
+    }
+    final evidence = [...missed];
+    if (request['touch'] case {
+      'time': int stamp,
+      'bid': num bid,
+    } when stamp > submitted) {
+      final value = bid.toDouble();
+      evidence.add(
+        LimitSample(
+          Candle(
+            timeframeBucket(stamp ~/ 1000, frame),
+            value,
+            value,
+            value,
+            value,
+            0,
+            tickMs: stamp,
+          ),
+        ),
+      );
+    }
+    if (latest.time > quote.time ||
+        latest.time == quote.time && latest.volume > quote.volume) {
+      evidence.add(latest);
+    }
+    for (final bar in evidence) {
+      if (bar.time < start || bar.time < quote.time) continue;
+      if (action['status'] == 'pending' && _touches(action, bar)) {
+        _fillAction(account, action, bar, price);
+      }
+      if (bar is LimitSample && bar.time <= account['replayTime']) continue;
+      if (bar.time > account['replayTime'] ||
+          bar.time == account['replayTime'] &&
+              bar.volume > account['replayBar']['volume']) {
+        _mark(account, bar, false);
+      }
+    }
+    _update(account, _readBar(account['replayBar']));
+  }
+
+  void recoverLimit(RowData account, RowData action, List<Candle> samples) {
+    requirePaperAccess();
+    if (!paper.contains(account) ||
+        action['kind'] != 'limit' ||
+        action['status'] != 'pending' ||
+        !(account['priceActions'] as List).contains(action)) {
+      return;
+    }
+    for (final bar in samples) {
+      if (!_touches(action, bar)) continue;
+      _fillAction(account, action, bar, (action['price'] as num).toDouble());
+      _update(account, _readBar(account['replayBar']));
+      return;
+    }
+  }
+
   String schedule(
     Instrument m,
     String f,
@@ -621,6 +785,19 @@ class TradingBook extends ChangeNotifier {
     _validate(side, quantity, price, null, null);
     if (!['limit', 'stop', 'alert'].contains(kind))
       throw ArgumentError('Invalid order type');
+    if (!replay && kind == 'limit') {
+      final request = paperLimitRequest(
+        m,
+        f,
+        b,
+        side: side,
+        quantity: quantity,
+        price: price,
+        submitted: DateTime.fromMillisecondsSinceEpoch(b.time * 1000),
+      );
+      applyPaperLimit(m, request, const []);
+      return request['id'];
+    }
     if (kind != 'alert') {
       if (!replay) requirePaperAccess();
       final below = (side == 'long') == (kind == 'limit');
@@ -788,28 +965,70 @@ class TradingBook extends ChangeNotifier {
     }
   }
 
+  bool _touches(RowData action, Candle bar, {bool replay = false}) {
+    final reference = action['entryBar'];
+    if (bar.time < reference['time']) return false;
+    final same = bar.time == reference['time'] && bar is! LimitSample;
+    if (!replay && action['kind'] == 'limit' && (bar.tickMs != null || same)) {
+      final submitted = DateTime.parse(
+        action['createdAt'],
+      ).millisecondsSinceEpoch;
+      if (bar.tickMs != null && bar.tickMs! <= submitted) return false;
+      if (bar.tickMs != null || submitted > bar.time * 1000) {
+        return action['side'] == 'long'
+            ? bar.close <= action['price']
+            : bar.close >= action['price'];
+      }
+    }
+    final low = same && bar.low >= reference['low'] ? bar.close : bar.low;
+    final high = same && bar.high <= reference['high'] ? bar.close : bar.high;
+    final above = action['kind'] == 'alert'
+        ? action['above'] as bool
+        : (action['side'] == 'long') == (action['kind'] == 'stop');
+    return above ? high >= action['price'] : low <= action['price'];
+  }
+
+  void _fillAction(RowData account, RowData action, Candle bar, double fill) {
+    final execution = Candle(
+      bar.time,
+      bar.open,
+      bar.high,
+      bar.low,
+      fill,
+      bar.volume,
+    );
+    _fill(
+      account,
+      execution,
+      side: action['side'],
+      quantity: (action['quantity'] as num).toDouble(),
+      attachBrackets: false,
+    );
+    action.addAll({
+      'status': 'filled',
+      'filledAt': _utc(bar.time),
+      'fillPrice': fill,
+    });
+  }
+
   void _triggerActions(RowData s, Candle b, bool replay) {
     for (final action in s['priceActions'] as List? ?? const []) {
       if (!replay && !canExecutePaper && action['kind'] != 'alert') continue;
       if (action['status'] != 'pending') continue;
       if (action['cloudAlertId'] is String) continue;
-      final ref = action['entryBar'];
-      if (b.time < ref['time']) continue;
-      final same = b.time == ref['time'];
-      // Cumulative extremes may have occurred before the order was submitted.
-      final low = same && b.low >= ref['low'] ? b.close : b.low;
-      final high = same && b.high <= ref['high'] ? b.close : b.high;
-      final price = (action['price'] as num).toDouble();
-      final above = action['kind'] == 'alert'
-          ? action['above'] as bool
-          : (action['side'] == 'long') == (action['kind'] == 'stop');
-      if (above ? high < price : low > price) continue;
+      if (!_touches(action, b, replay: replay)) continue;
       if (action['kind'] == 'alert') {
         action.addAll({'status': 'triggered', 'triggeredAt': _utc(b.time)});
         notifyListeners();
         continue;
       }
-      // Respect gaps: stops can slip; limits can improve but never worsen.
+      final price = (action['price'] as num).toDouble();
+      if (!replay && action['kind'] == 'limit') {
+        _fillAction(s, action, b, price);
+        continue;
+      }
+      final same = b.time == action['entryBar']['time'];
+      final above = (action['side'] == 'long') == (action['kind'] == 'stop');
       final crossedAtOpen =
           !same && (above ? b.open >= price : b.open <= price);
       final crossedAtBid =
@@ -819,19 +1038,7 @@ class TradingBook extends ChangeNotifier {
           : crossedAtBid
           ? b.close
           : price;
-      final execution = Candle(b.time, b.open, b.high, b.low, fill, b.volume);
-      _fill(
-        s,
-        execution,
-        side: action['side'],
-        quantity: action['quantity'],
-        attachBrackets: false,
-      );
-      action.addAll({
-        'status': 'filled',
-        'filledAt': _utc(b.time),
-        'fillPrice': fill,
-      });
+      _fillAction(s, action, b, fill);
     }
   }
 

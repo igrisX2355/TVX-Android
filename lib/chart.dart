@@ -273,6 +273,8 @@ class PricePane extends StatefulWidget {
     required this.style,
     required this.grid,
     required this.positions,
+    this.pendingLimits = const [],
+    this.onLimitCancel,
     this.onBracketChanged,
     this.onPositionClose,
     this.onPaneSizesChanged,
@@ -318,6 +320,8 @@ class PricePane extends StatefulWidget {
   final Map<String, List<double?>> series, panels;
   final List<ChartDrawing> drawings;
   final List<Map<String, dynamic>> positions;
+  final List<Map<String, dynamic>> pendingLimits;
+  final ValueChanged<String>? onLimitCancel;
   final void Function(String positionId, String field, double price)?
   onBracketChanged;
   final ValueChanged<String>? onPositionClose;
@@ -625,6 +629,11 @@ class _PricePaneState extends State<PricePane>
           low = min(low, v);
           high = max(high, v);
         }
+      }
+      for (final order in widget.pendingLimits) {
+        final price = (order['price'] as num).toDouble();
+        low = min(low, price);
+        high = max(high, price);
       }
       for (final p in widget.positions) {
         for (final key in ['entryPrice', 'stopLossPrice', 'takeProfitPrice']) {
@@ -951,6 +960,7 @@ class _PricePaneState extends State<PricePane>
                     (areas.isEmpty &&
                         (tool != null ||
                             widget.positions.isNotEmpty ||
+                            widget.pendingLimits.isNotEmpty ||
                             widget.drawings.isNotEmpty ||
                             widget.crosshair))
                 ? null
@@ -973,6 +983,7 @@ class _PricePaneState extends State<PricePane>
                     if (tool != null ||
                         selecting ||
                         widget.positions.isNotEmpty ||
+                        widget.pendingLimits.isNotEmpty ||
                         widget.drawings.isNotEmpty ||
                         widget.crosshair)
                       return;
@@ -1380,6 +1391,106 @@ class _PricePaneState extends State<PricePane>
       Iterable<Widget> levels() sync* {
         final badges =
             <({double anchor, String id, String field, Widget child})>[];
+        const digits = TextStyle(
+          fontSize: 11,
+          decoration: TextDecoration.none,
+          fontWeight: FontWeight.w600,
+          fontFeatures: [FontFeature.tabularFigures()],
+        );
+        Widget line(String id, String field, double price, Color color) =>
+            Positioned(
+              key: ValueKey((id, field)),
+              top: painter.y(price) - 13,
+              left: 0,
+              width: c.maxWidth,
+              height: 26,
+              child: IgnorePointer(
+                child: Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    CustomPaint(
+                      size: Size(w, 26),
+                      painter: _BracketLine(color),
+                    ),
+                    Positioned(
+                      right: 0,
+                      width: c.maxWidth - w,
+                      child: Container(
+                        color: color,
+                        padding: const EdgeInsets.all(3),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            painter.price(price),
+                            style: digits.copyWith(color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+        for (final order in widget.pendingLimits) {
+          if (selecting) break;
+          final id = order['id'] as String;
+          final price = (order['price'] as num).toDouble();
+          final anchor = painter.y(price);
+          if (anchor < 0 || anchor > height) continue;
+          const grey = Color(0xff686e77);
+          final side = order['side'] == 'long' ? 'Buy' : 'Sell';
+          final progress = order['progress'];
+          final quantity = order['quantity'] as num;
+          final size = quantity == quantity.truncate()
+              ? quantity.truncate()
+              : quantity;
+          yield line(id, 'limit', price, grey);
+          badges.add((
+            anchor: anchor,
+            id: id,
+            field: 'limit',
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: max(1, w - 8)),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Material(
+                  color: grey,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 3,
+                        ),
+                        child: Text(
+                          '$side Limit  $size @ ${painter.price(price)}${progress == null ? '' : ' · $progress'}',
+                          style: digits.copyWith(color: Colors.white),
+                        ),
+                      ),
+                      if (widget.onLimitCancel != null &&
+                          progress != 'Cancelling')
+                        InkWell(
+                          key: ValueKey('cancel-limit-$id'),
+                          onTap: () => widget.onLimitCancel!(id),
+                          child: const SizedBox(
+                            width: 30,
+                            height: 26,
+                            child: Icon(
+                              Icons.close,
+                              size: 16,
+                              color: Colors.white,
+                              semanticLabel: 'Cancel limit order',
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ));
+        }
         for (final pos in widget.positions) {
           final long = pos['side'] == 'long', id = pos['id'] as String;
           final entry = (pos['entryPrice'] as num).toDouble(),
@@ -1441,12 +1552,6 @@ class _PricePaneState extends State<PricePane>
             final color = (isEntry ? !long : label == 'SL')
                 ? const Color(0xffd63748)
                 : const Color(0xff008874);
-            const digits = TextStyle(
-              fontSize: 11,
-              decoration: TextDecoration.none,
-              fontWeight: FontWeight.w600,
-              fontFeatures: [FontFeature.tabularFigures()],
-            );
             final canEdit =
                 !isEntry &&
                 widget.onBracketChanged != null &&
@@ -1514,41 +1619,7 @@ class _PricePaneState extends State<PricePane>
                 ),
               ],
             );
-            yield Positioned(
-              key: ValueKey((id, field)),
-              top: y - 13,
-              left: 0,
-              width: c.maxWidth,
-              height: 26,
-              child: Stack(
-                alignment: Alignment.centerLeft,
-                children: [
-                  IgnorePointer(
-                    child: CustomPaint(
-                      size: Size(w, 26),
-                      painter: _BracketLine(color),
-                    ),
-                  ),
-                  Positioned(
-                    right: 0,
-                    width: c.maxWidth - w,
-                    child: IgnorePointer(
-                      child: Container(
-                        color: color,
-                        padding: const EdgeInsets.all(3),
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            painter.price(price),
-                            style: digits.copyWith(color: Colors.white),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
+            yield line(id, field, price, color);
             badges.add((
               anchor: y,
               id: id,
@@ -1728,7 +1799,7 @@ class _PricePaneState extends State<PricePane>
                 ),
               ),
             ),
-          if (widget.positions.isNotEmpty)
+          if (widget.positions.isNotEmpty || widget.pendingLimits.isNotEmpty)
             Positioned.fill(
               child: Directionality(
                 textDirection: TextDirection.ltr,
